@@ -1,0 +1,7 @@
+# Leiningen and jank build artifacts
+/target/
+/classes/
+/.lein-failures
+/.lein-repl-history
+/.nrepl-port
+/jank.profile
