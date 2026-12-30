@@ -2,211 +2,206 @@
 
 ## Purpose
 
-This repository is intended to provide a native [jank](https://jank-lang.org/)
-project for writing [GRASS GIS](https://grass.osgeo.org/) scripts. The planned
-interface is a small Clojure/jank wrapper around GRASS modules, with examples and
-tests for common geospatial workflows.
+This repository provides a native [jank](https://jank-lang.org/) library for
+calling [GRASS GIS](https://grass.osgeo.org/) from jank, so spatial analysis can
+be written in jank. It uses GRASS's C API directly through jank's C++ interop —
+it does **not** launch the `grass` executable, run GRASS modules, or use any
+subprocess.
 
 jank is an alpha-quality Clojure dialect with C++ interop. It uses a
-Leiningen-based project workflow rather than the JVM Clojure toolchain.
+Leiningen-based project workflow.
 
 ## Current status
 
-The environment has been inspected and a sample GRASS project has been created,
-but the jank project itself has not been scaffolded yet.
+The native library binding works end-to-end and is verified in the `jank`
+distrobox (Ubuntu 24.04, jank `0.1-alpha`, Leiningen `2.10.0`, GRASS GIS
+`8.3.2` with development headers):
 
-Verified on the host:
+- Library info: `init!`, `version`, `config-path`
+- Sessions: create/open a GRASS gisdbase + location + mapset fully natively
+  (`G_make_location`, `G_make_mapset`, a generated GISRC file, `G_init_all`)
+- Region: `set-region!`, `region-info`
+- Raster maps: `write-raster!`, `read-raster`, `raster-info`, `raster-exists?`
+  (double precision, null cells read back as NaN)
+- Vector maps: `write-points!`, `read-vector`, `vector-exists?` (points/lines,
+  categories)
 
-- GRASS GIS **8.5.0** is installed.
-- GRASS binaries are under `/usr/lib64/grass85/bin`.
-- The GRASS launcher is `/usr/bin/grass`.
-- A sample project/location exists at
-  `/var/home/iwillig/grassdata/jank_demo`, with a `PERMANENT` mapset.
-- Running a module through an existing mapset works:
+The host also has GRASS GIS `8.5.0`. The examples use the distrobox
+installation.
 
-  ```bash
-  grass /var/home/iwillig/grassdata/jank_demo/PERMANENT --exec g.region -p
-  ```
+## Install the tools
 
-Verified in the `jank` distrobox:
-
-- The distrobox is named `jank` and is based on Ubuntu 24.04.
-- jank is installed at `/usr/local/bin/jank` and reports `jank-0.1-alpha`.
-- Leiningen **2.10.0** is installed.
-- `jank check-health` reports a healthy jank runtime and bundled Clang.
-- The distrobox can see the host home directory, including this repository and
-  `/var/home/iwillig/grassdata`.
-
-### Important integration limitation
-
-GRASS is installed on the **host**, not in the `jank` distrobox. Inside
-`distrobox enter jank`, these paths are not available:
-
-```text
-/usr/bin/grass
-/usr/lib64/grass85/bin/g.region
-```
-
-Therefore, the current setup does **not** yet provide an end-to-end
-`jank -> GRASS` invocation. Before implementing the wrapper, choose one of these
-approaches:
-
-1. Install a compatible GRASS package in the `jank` distrobox. This gives the
-   most self-contained jank development environment.
-2. Recreate/configure the distrobox with an appropriate bind mount for a
-   compatible GRASS installation and its runtime libraries.
-3. Keep GRASS on the host and invoke it through a separately verified bridge;
-   this is more complicated and should not be assumed to work merely because the
-   home directory is shared.
-
-After choosing an approach, verify inside the box:
-
-```bash
-distrobox enter jank -- bash -lc 'command -v grass && grass --version'
-```
-
-## GRASS project and session commands
-
-Create a new GRASS project/location with a path that does not already exist:
-
-```bash
-grass -c EPSG:32633 "$HOME/grassdata/my_project" --exec g.region -p
-```
-
-`EPSG:32633` is just an example (WGS 84 / UTM zone 33N). Use the projection
-appropriate for the data.
-
-Run a command in an existing mapset:
-
-```bash
-grass "$HOME/grassdata/jank_demo/PERMANENT" --exec g.region -p
-```
-
-GRASS modules can also be invoked directly when a session file (`GISRC`) is
-provided. This is useful for a long-running script that calls many modules. On
-the host, the following session file describes the sample project:
-
-```text
-GISDBASE: /var/home/iwillig/grassdata
-LOCATION_NAME: jank_demo
-MAPSET: PERMANENT
-```
-
-For example:
-
-```bash
-cat > /tmp/jank_gisrc <<'EOF'
-GISDBASE: /var/home/iwillig/grassdata
-LOCATION_NAME: jank_demo
-MAPSET: PERMANENT
-EOF
-
-export GISRC=/tmp/jank_gisrc
-export GISBASE=/usr/lib64/grass85
-export PATH="$GISBASE/bin:$PATH"
-
-g.region -p
-```
-
-The direct-module approach was verified on the host. It requires the GRASS
-installation to be visible in whatever environment runs the jank process.
-
-## jank/Leiningen project layout
-
-The jank documentation recommends the `org.jank-lang/jank` Leiningen template.
-For a fresh directory, the template command is:
+The existing `jank` distrobox can install GRASS and its development files plus
+the GDAL/Postgres headers that `grass/vector.h` includes:
 
 ```bash
 distrobox enter jank -- bash -lc \
-  'cd ~/development && lein new org.jank-lang/jank your_project_name'
+  'sudo apt-get install -y --no-install-recommends grass grass-dev libgdal-dev libpq-dev'
 ```
 
-This repository directory already exists, so the intended layout can also be
-added manually:
+## Project layout
 
 ```text
-project.clj
+project.clj                 Leiningen project (lein-jank plugin)
+jank-build.bb               native include/link flags for the jank build
 src/
   grass_jank/
-    main.jank
-    grass.jank
-test/
-  grass_jank/
-    grass_test.jank
+    grass.jank              the reusable native jank library
+    main.jank               end-to-end example (spatial analysis in jank)
+    example.jank            terrain-analysis walkthrough (DEM, slope, classes,
+                            point sampling) — see "Example" below
+    test_grass.jank         assertion-based test suite
 ```
 
-A starting `project.clj`, using the lein-jank plugin version known to be present
-in another working jank project on this machine, is:
+- `grass.jank` is the reusable jank library.
+- `main.jank` is a runnable example: it creates a session, writes a raster
+  computed in pure jank, reads it back, computes statistics in jank, writes a
+  derived raster, and verifies the roundtrip; then writes/reads a point vector.
+- `test_grass.jank` is the test suite.
 
-```clojure
-(defproject clojure-native-grass-gis "0.1.0-SNAPSHOT"
-  :description "GRASS GIS scripting in jank."
-  :dependencies []
-  :plugins [[org.jank-lang/lein-jank "2026.11-1"]]
-  :middleware [leiningen.jank/middleware]
-  :main grass-jank.main
-  :profiles {:base {:jank {:target-dir "target/debug"
-                           :optimization-level 0}}
-             :release {:jank {:target-dir "target/release"
-                              :optimization-level 3}}})
+## Native library setup
+
+`grass.jank` includes the GRASS C headers inside `extern "C"` (the headers
+lack C++ guards, so without this the linker looks for mangled C++ symbols).
+C++ wrapper functions live in one `cpp/raw` block and take/return
+`std::string` / `std::vector<double>`, which jank converts to and from jank
+strings and vectors automatically.
+
+The build script uses these Ubuntu paths:
+
+```text
+Include directories: /usr/lib/grass83/include
+                     /usr/include/gdal          (ogr_api.h for vector.h)
+                     /usr/include/postgresql    (libpq-fe.h for vector.h)
+Library directory:   /usr/lib/grass83/lib
+Libraries:           grass_gis grass_raster grass_vector
 ```
 
-Here `grass-jank.main` corresponds to `src/grass_jank/main.jank`. The
-`grass.jank` namespace is intended to contain the reusable GRASS command wrapper;
-`main.jank` should contain the `-main` entry point and script examples.
+Adjust these paths for another GRASS installation. The Ubuntu `grass.pc`
+file points to `/usr/lib/grass8.3`, which does not exist on this system, so
+the build script uses the actual `/usr/lib/grass83` paths.
 
-## Wrapper design
-
-The jank standard library includes `jank.shell`, whose `sh` function launches a
-subprocess and returns a map containing:
-
-- `:exit` — the subprocess exit code;
-- `:out` — standard output;
-- `:err` — standard error.
-
-The wrapper should build GRASS command lines using the usual GRASS conventions:
-
-- flags are passed as arguments such as `-p`;
-- options are passed as `name=value` arguments;
-- values should be converted to strings before being passed to the subprocess;
-- non-zero exit codes should produce a useful error rather than being silently
-  ignored.
-
-For a script that executes several modules, prefer one GRASS session and direct
-module invocation over starting a new `grass --exec` process for every module.
-The Python `grass.script` API can be used as a reference for command-line
-conventions, but it should not be a runtime dependency of the jank wrapper.
-
-## Commands once the project exists
-
-Run the application:
+## Run the example and the tests
 
 ```bash
 distrobox enter jank -- bash -lc \
   'cd /var/home/iwillig/development/clojure-native-grass-gis && lein run'
+
+distrobox enter jank -- bash -lc \
+  'cd /var/home/iwillig/development/clojure-native-grass-gis && lein run -m grass-jank.test-grass'
 ```
 
-Run tests:
+## Example: terrain analysis in jank
+
+`src/grass_jank/example.jank` is a commented walkthrough of a small but real
+spatial-analysis pipeline written entirely in jank:
 
 ```bash
 distrobox enter jank -- bash -lc \
-  'cd /var/home/iwillig/development/clojure-native-grass-gis && lein test'
+  'cd /var/home/iwillig/development/clojure-native-grass-gis && lein run -m grass-jank.example'
 ```
 
-AOT-compile the project:
+It creates a native session, sets a 20x20 region, builds a synthetic DEM hill
+in pure jank and writes it with `write-raster!`, reads it back with
+`read-raster`, computes a slope raster by finite differences, classifies it
+into low/medium/high and builds a histogram in jank, then writes 25 sample
+points with `write-points!` and extracts the DEM value at each point
+(`raster-at`, like `v.what.rast` but in jank). Output:
 
-```bash
-distrobox enter jank -- bash -lc \
-  'cd /var/home/iwillig/development/clojure-native-grass-gis && lein compile'
+```text
+GRASS 8.3.2 (2024)
+session: /tmp/jank-grass-example terrain user1
+region: {:rows 20, :cols 20, :north 100.0, :south 0.0, :east 100.0, :west 0.0, :ns-res 5.0, :ew-res 5.0}
+wrote raster: dem {:rows 20, :cols 20, ...}
+slope min/max: 0.4 6.8
+slope_class histogram {1=low 2=med 3=high}: {2.0 184, 3.0 176, 1.0 40}
+sample_sites: 25 points
+  site [42.5 57.5] -> dem = 95.5
+  ...
+done
 ```
 
-The debug executable is written below `target/debug/` using the project name.
+The `lein run` example prints the GRASS version, session, region, raster
+statistics, a roundtrip verification, and the vector features. For example:
+
+```text
+GRASS version: 8.3.2 (2024)
+GRASS config path: /var/home/iwillig/.grass8
+Session: {:gisdbase "/tmp/jank-grass-demo", :location "demo", :mapset "user1"}
+Region: {:rows 10, :cols 10, :north 100.0, :south 0.0, :east 100.0, :west 0.0, :ns-res 10.0, :ew-res 10.0}
+cells: 100 min: 0.0 max: 99.18 mean: 49.58999999999999
+relief roundtrip max error: 0.0 PASS
+vector features: 3
+  type: 1 cat: 1 points: [[10.0 20.0]]
+  ...
+done
+```
+
+## API overview (`grass-jank.grass`)
+
+Sessions (all native, no CLI):
+
+```clojure
+(grass/init!)                                     ; G__no_gisinit
+(grass/version)                                  ; "8.3.2 (2024)"
+(grass/config-path)                               ; "~/.grass8"
+(grass/create-session! gisdbase location mapset gisrc
+                      north south east west rows cols)
+;; creates gisdbase/location(PERMANENT + mapset) if missing, writes the
+;; GISRC file, activates the in-process session (G_init_all)
+(grass/open-session! gisdbase location mapset gisrc) ; existing session
+(grass/current-gisdbase) (grass/current-location) (grass/current-mapset)
+```
+
+Region:
+
+```clojure
+(grass/set-region! north south east west rows cols)
+(grass/region-info)   ; {:rows :cols :north :south :east :west :ns-res :ew-res}
+```
+
+Raster maps (double precision):
+
+```clojure
+(grass/write-raster! "elevation" [[1.0 2.0] [3.0 4.0]])  ; rows of row-vectors
+(grass/read-raster "elevation")   ; {:info {...} :data [[...] ...]} (nulls = NaN)
+(grass/raster-info "elevation")   ; cell header map, or nil
+(grass/raster-exists? "elevation")
+;; low level: open-raster-new! open-raster-old! close-raster!
+;;            put-raster-row! get-raster-row!
+```
+
+Vector maps:
+
+```clojure
+(grass/write-points! "sites" [x1 x2 ...] [y1 y2 ...] cat)
+(grass/read-vector "sites")  ; [{:type 1 :cat 7 :points [[x y] ...]} ...]
+(grass/vector-exists? "sites")
+```
+
+## Notes and pitfalls
+
+- GRASS C headers must be included inside `extern "C" { ... }` in `cpp/raw`.
+- After `G__no_gisinit`, the gisrc variable mode must be switched to
+  `G_GISRC_MODE_MEMORY` before `G_setenv*`/`G_gisdbase` are used to build a
+  new location; afterwards a GISRC file is written, `GISRC` is set in the
+  process environment, mode is switched back to `G_GISRC_MODE_FILE`, and
+  `G__read_gisrc_env()` + `G_init_all()` activate the session. `GISBASE` must
+  also point at the GRASS installation (`/usr/lib/grass83` here).
+- A `struct Cell_head` must have its 3D fields filled (`rows3`, `cols3`,
+  `depths`, `ew_res3`, `ns_res3`, `tb_res`, `top`, `bottom`) or GRASS fatals
+  with "Invalid 3D cols field".
+- `G_find_raster`'s first argument is the (modifiable) name, not the output
+  mapset — use `G_find_raster2(name, "")` instead.
+- GRASS fatal errors terminate the process; a custom error routine is
+  installed so messages still reach stderr.
+- jank runs inside the `jank` distrobox; GRASS 8.3.2 there is used for the
+  native binding (the host's 8.5.0 is not visible inside the container).
 
 ## Next steps
 
-1. Resolve GRASS availability inside the jank distrobox.
-2. Add the Leiningen/jank project files and source layout.
-3. Implement the GRASS command wrapper with exit-code and error handling.
-4. Add tests that use an isolated temporary GRASS project.
-5. Add example `.jank` scripts and document how to run them from both a REPL and
-   the compiled executable.
+1. More raster types (CELL/FCELL) and null-bitmap handling helpers.
+2. Richer vector API: lines/polygons write, attributes (dbmi), spatial index.
+3. Projection support for real-world locations (EPSG via `G_make_location_epsg`).
+4. Higher-level analysis helpers in jank (zonal stats, neighborhood ops).
+5. REPL workflow documentation.

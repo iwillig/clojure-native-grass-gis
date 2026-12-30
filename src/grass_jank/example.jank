@@ -1,0 +1,114 @@
+(ns grass-jank.example
+  (:require [grass-jank.grass :as grass]))
+
+;; Example: a small terrain-analysis pipeline written entirely in jank on
+;; top of the native GRASS bindings (no GRASS CLI, no subprocess).
+;;
+;; It:
+;;   1. creates a GRASS session (gisdbase/location/mapset) natively
+;;   2. sets the computational region
+;;   3. builds a synthetic elevation raster in pure jank and writes it
+;;   4. reads it back and computes a slope raster (gradient magnitude)
+;;   5. classifies slope into low/medium/high and builds a histogram in jank
+;;   6. writes sample points as a vector and extracts elevation at each
+;;      point location (like v.what.rast, but in jank)
+;;
+;; Run with:
+;;   distrobox enter jank -- bash -lc \
+;;     'cd /var/home/iwillig/development/clojure-native-grass-gis && lein run -m grass-jank.example'
+
+(defn abs-diff [a b] (if (< a b) (- b a) (- a b)))
+
+;; cell-center coordinates for a region map
+(defn cell-x [info col] (+ (:west info) (* (+ col 0.5) (:ew-res info))))
+(defn cell-y [info row] (- (:north info) (* (+ row 0.5) (:ns-res info))))
+
+;; raster value at a map coordinate (point-in-raster lookup)
+(defn raster-at [data info x y]
+  (let [col (int (/ (- x (:west info)) (:ew-res info)))
+        row (int (/ (- (:north info) y) (:ns-res info)))]
+    (nth (nth data row) col)))
+
+(defn -main [& args]
+  ;; 1. native session: gisdbase /tmp/jank-grass-example, location "terrain",
+  ;;    mapset "user1" (created on first run)
+  (grass/init!)
+  (println "GRASS" (grass/version))
+  (grass/create-session! "/tmp/jank-grass-example" "terrain" "user1"
+                        "/tmp/jank-grass-example-gisrc"
+                        100 0 100 0 20 20)
+  (println "session:" (grass/current-gisdbase) (grass/current-location)
+           (grass/current-mapset))
+
+  ;; 2. region: 100x100 map units, 20x20 cells => 5x5 unit cells
+  (grass/set-region! 100 0 100 0 20 20)
+  (def region (grass/region-info))
+  (println "region:" (pr-str region))
+
+  ;; 3. synthetic elevation: a hill peaking at 100 in the center
+  ;;    elev(x,y) = 100 - ((x-50)^2 + (y-50)^2) / 25
+  (def dem
+    (mapv (fn [row]
+            (mapv (fn [col]
+                    (let [x (cell-x region col)
+                          y (cell-y region row)]
+                      (- 100.0 (/ (+ (* (- x 50.0) (- x 50.0))
+                                     (* (- y 50.0) (- y 50.0)))
+                                  25.0))))
+                  (range (:cols region))))
+          (range (:rows region))))
+  (grass/write-raster! "dem" dem)
+  (println "wrote raster: dem" (pr-str (dissoc (grass/raster-info "dem") :name)))
+
+  ;; 4. slope = gradient magnitude at each cell (finite differences / res)
+  (def data (:data (grass/read-raster "dem")))
+  (def rows (:rows region))
+  (def cols (:cols region))
+  (def res (:ew-res region))
+  (def slope
+    (mapv (fn [r]
+            (mapv (fn [c]
+                    (let [r0 (max 0 (dec r)) r1 (min (dec rows) (inc r))
+                          c0 (max 0 (dec c)) c1 (min (dec cols) (inc c))
+                          dzdx (/ (abs-diff (nth (nth data r) c1)
+                                            (nth (nth data r) c0))
+                                  (* 2.0 res))
+                          dzdy (/ (abs-diff (nth (nth data r1) c)
+                                            (nth (nth data r0) c))
+                                  (* 2.0 res))]
+                      (+ (abs-diff dzdx 0.0) (abs-diff dzdy 0.0))))
+                  (range cols)))
+          (range rows)))
+  (grass/write-raster! "slope" slope)
+  (def slope-flat (apply concat slope))
+  (println "slope min/max:" (apply min slope-flat) (apply max slope-flat))
+
+  ;; 5. classify slope: <2 low (1), <4 medium (2), else high (3); histogram in jank
+  (def slope-class
+    (mapv (fn [row] (mapv (fn [s] (cond (< s 2.0) 1.0 (< s 4.0) 2.0 :else 3.0))
+                         row))
+          slope))
+  (grass/write-raster! "slope_class" slope-class)
+  (def hist (reduce (fn [m v] (update m v (fn [n] (inc (or n 0)))))
+                    {}
+                    (apply concat slope-class)))
+  (println "slope_class histogram {1=low 2=med 3=high}:" (pr-str hist))
+
+  ;; 6. sample sites every 4th cell center; extract DEM elevation at each
+  (def site-coords
+    (mapv (fn [r]
+            (mapv (fn [c] [(cell-x region c) (cell-y region r)])
+                  (range 0 cols 4)))
+          (range 0 rows 4)))
+  (def flat-coords (apply concat site-coords))
+  (grass/write-points! "sample_sites"
+                       (mapv first flat-coords)
+                       (mapv second flat-coords)
+                       1)
+  (def feats (grass/read-vector "sample_sites"))
+  (println "sample_sites:" (count feats) "points")
+  (doseq [f feats]
+    (let [[x y] (first (:points f))
+          e (raster-at data region x y)]
+      (println "  site" [x y] "-> dem =" e)))
+  (println "done"))

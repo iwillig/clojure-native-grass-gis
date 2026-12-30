@@ -1,0 +1,60 @@
+(ns grass-jank.main
+  (:require [grass-jank.grass :as grass]))
+
+(defn- abs-diff [a b] (if (< a b) (- b a) (- a b)))
+
+(defn -main [& args]
+  (grass/init!)
+  (println "GRASS version:" (grass/version))
+  (println "GRASS config path:" (grass/config-path))
+
+  ;; 1. Create and activate a GRASS session natively (no CLI, no subprocess).
+  (let [gisdbase "/tmp/jank-grass-demo"
+        gisrc "/tmp/jank-grass-demo-gisrc"
+        session (grass/create-session! gisdbase "demo" "user1" gisrc
+                                      100 0 100 0 10 10)]
+    (println "Session:" (pr-str session)))
+
+  ;; 2. Set the computational region.
+  (grass/set-region! 100 0 100 0 10 10)
+  (println "Region:" (pr-str (grass/region-info)))
+
+  ;; 3. Build a raster in pure jank and write it through the native API.
+  (def elevation
+    (mapv (fn [r]
+            (mapv (fn [c] (+ (* 10.0 r) c (/ (+ r c) 100.0)))
+                  (range 10)))
+          (range 10)))
+  (grass/write-raster! "elevation" elevation)
+  (println "Raster info:" (pr-str (grass/raster-info "elevation")))
+
+  ;; 4. Read it back and analyze it in jank.
+  (def result (grass/read-raster "elevation"))
+  (def data (:data result))
+  (def flat (apply concat data))
+  (def total (reduce + flat))
+  (println "cells:" (count flat)
+           "min:" (apply min flat)
+           "max:" (apply max flat)
+           "mean:" (/ total (count flat)))
+
+  ;; 5. Derived analysis in jank: elevation relative to the mean, written back
+  ;;    as a new raster and verified by reading it again.
+  (def mean (/ total (count flat)))
+  (def relief (mapv (fn [row] (mapv (fn [x] (- x mean)) row)) data))
+  (grass/write-raster! "relief" relief)
+  (def relief-back (:data (grass/read-raster "relief")))
+  (def max-err (reduce max (mapv (fn [r1 r2] (apply max (mapv abs-diff r1 r2)))
+                                  relief relief-back)))
+  (println "relief roundtrip max error:" max-err
+           (if (< max-err 1e-9) "PASS" "FAIL"))
+
+  ;; 6. Vector: write points natively, read them back in jank.
+  (grass/write-points! "sites"
+                       [10.0 50.0 90.0]
+                       [20.0 60.0 40.0]
+                       1)
+  (def sites (grass/read-vector "sites"))
+  (println "vector features:" (count sites))
+  (doseq [f sites] (println "  type:" (:type f) "cat:" (:cat f) "points:" (pr-str (:points f))))
+  (println "done"))

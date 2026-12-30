@@ -1,0 +1,7 @@
+(println "jank-build::include-dir=/usr/lib/grass83/include")
+(println "jank-build::include-dir=/usr/include/gdal")
+(println "jank-build::include-dir=/usr/include/postgresql")
+(println "jank-build::link-dir=/usr/lib/grass83/lib")
+(println "jank-build::link-library=grass_gis")
+(println "jank-build::link-library=grass_raster")
+(println "jank-build::link-library=grass_vector")

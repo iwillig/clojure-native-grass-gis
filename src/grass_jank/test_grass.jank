@@ -1,0 +1,61 @@
+(ns grass-jank.test-grass
+  (:require [grass-jank.grass :as grass]))
+
+;; Plain-assertion test suite for the native GRASS bindings.
+;; Run with: lein run -m grass-jank.test-grass
+
+(def ^:dynamic *failures* (atom 0))
+
+(defn check! [label ok]
+  (if ok
+    (println "PASS" label)
+    (do (swap! *failures* inc)
+        (println "FAIL" label))))
+
+(defn abs-diff [a b] (if (< a b) (- b a) (- a b)))
+
+(defn -main [& args]
+  (grass/init!)
+  (check! "version is non-empty" (pos? (count (grass/version))))
+  (check! "config path is non-empty" (pos? (count (grass/config-path))))
+
+  (let [gisdbase "/tmp/jank-grass-test"
+        gisrc "/tmp/jank-grass-test-gisrc"]
+    (grass/create-session! gisdbase "test" "user1" gisrc 100 0 100 0 4 5)
+    (check! "session gisdbase" (= gisdbase (grass/current-gisdbase)))
+    (check! "session location" (= "test" (grass/current-location)))
+    (check! "session mapset" (= "user1" (grass/current-mapset)))
+
+    (grass/set-region! 100 60 100 50 4 5)
+    (let [r (grass/region-info)]
+      (check! "region rows" (= 4 (:rows r)))
+      (check! "region cols" (= 5 (:cols r)))
+      (check! "region north" (= 100.0 (:north r)))
+      (check! "region ew-res" (= 10.0 (:ew-res r))))
+
+    ;; raster write/read roundtrip
+    (def rows (mapv (fn [r] (mapv (fn [c] (+ (* 10.0 r) c)) (range 5))) (range 4)))
+    (grass/write-raster! "testrast" rows)
+    (check! "raster exists" (grass/raster-exists? "testrast"))
+    (let [info (grass/raster-info "testrast")]
+      (check! "raster rows" (= 4 (:rows info)))
+      (check! "raster cols" (= 5 (:cols info)))
+      (check! "raster north" (= 100.0 (:north info))))
+    (let [back (:data (grass/read-raster "testrast"))
+          err (reduce max (mapv (fn [r1 r2] (apply max (mapv abs-diff r1 r2)))
+                                rows back))]
+      (check! "raster roundtrip" (< err 1e-12)))
+
+    ;; vector write/read roundtrip
+    (grass/write-points! "testpts" [10.0 50.0 90.0] [20.0 60.0 40.0] 7)
+    (check! "vector exists" (grass/vector-exists? "testpts"))
+    (let [feats (grass/read-vector "testpts")]
+      (check! "vector feature count" (= 3 (count feats)))
+      (check! "vector point coords" (= [[10.0 20.0] [50.0 60.0] [90.0 40.0]]
+                                       (mapv (fn [f] (first (:points f))) feats)))
+      (check! "vector cat" (= 7 (:cat (first feats))))))
+
+  (if (zero? @*failures*)
+    (println "ALL TESTS PASSED")
+    (do (println @*failures* "TEST(S) FAILED")
+        (throw (ex-info "tests failed" {:failures @*failures*})))))
