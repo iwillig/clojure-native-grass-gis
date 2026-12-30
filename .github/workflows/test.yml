@@ -1,0 +1,49 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the project
+        uses: actions/checkout@v4
+
+      - name: Set up jank on GitHub-hosted runners
+        if: env.ACT != 'true'
+        uses: jank-lang/setup-jank@main
+
+      - name: Install native build tools on GitHub-hosted runners
+        if: env.ACT != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            leiningen grass grass-dev libgdal-dev libpq-dev bubblewrap
+          curl -fsSL \
+            https://github.com/babashka/babashka/releases/download/v1.13.231/babashka-1.13.231-linux-amd64.tar.gz \
+            -o /tmp/babashka.tar.gz
+          tar -xzf /tmp/babashka.tar.gz -C /tmp
+          sudo install -m 755 /tmp/bb /usr/local/bin/bb
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.lein
+          key: ${{ runner.os }}-maven-${{ hashFiles('project.clj') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-
+
+      - name: Run tests and examples
+        run: |
+          rm -rf target
+          lein run -m grass-jank.test-grass
+          lein run
+          lein run -m grass-jank.example
