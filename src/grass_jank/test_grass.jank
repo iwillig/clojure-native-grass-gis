@@ -100,6 +100,17 @@ const char *jank_test_grass_base()
                                 rows back))]
       (check! "raster roundtrip" (< err 1e-12)))
 
+    (check! "raster write exception is catchable"
+            (throws-exception?
+              (fn [] (grass/write-raster! "exception_rast"
+                                          [[(identity "bad") 2.0 3.0 4.0 5.0]
+                                           [1.0 2.0 3.0 4.0 5.0]
+                                           [1.0 2.0 3.0 4.0 5.0]
+                                           [1.0 2.0 3.0 4.0 5.0]]))))
+    (grass/write-raster! "exception_rast" rows)
+    (check! "raster handle reusable after exception"
+            (= rows (:data (grass/read-raster "exception_rast"))))
+
     (check! "missing vector returns false"
             (= false (grass/vector-exists? "missing_vector")))
     (check! "missing vector conditional takes the missing branch"
@@ -174,6 +185,8 @@ const char *jank_test_grass_base()
       (grass/set-region! 100 60 100 50 4 5))
 
     ;; vector write/read roundtrip
+    (check! "vector read error status is distinct from EOF"
+            (= -1 (cpp/jank_vector_next_line)))
     (grass/write-points! "testpts" [10.0 50.0 90.0] [20.0 60.0 40.0] 7)
     (check! "existing vector returns true"
             (= true (grass/vector-exists? "testpts")))
@@ -182,6 +195,8 @@ const char *jank_test_grass_base()
       (check! "vector point coords" (= [[10.0 20.0] [50.0 60.0] [90.0 40.0]]
                                        (mapv (fn [f] (first (:points f))) feats)))
       (check! "vector cat" (= 7 (:cat (first feats)))))
+    (check! "vector handle closed after EOF" (= -1 (cpp/jank_vector_next_line)))
+
 
     ;; Reopening a session must not resurrect a stale process value either.
     (cpp/jank_test_set_gisbase stale-gisbase)
