@@ -15,7 +15,9 @@
 #include <cstring>
 #include <unistd.h>
 
-#define JANK_GRASS_BASE \"/usr/lib/grass83\"
+#ifndef JANK_GRASS_BASE
+#error \"JANK_GRASS_BASE must be defined by jank-build.bb\"
+#endif
 
 extern \"C\" {
 #include <grass/gis.h>
@@ -101,7 +103,7 @@ int jank_grass_create_session(std::string const &gisdbase,
             gisdbase.c_str(), location.c_str(), mapset.c_str());
     fclose(f);
     setenv(\"GISRC\", gisrc.c_str(), 1);
-    setenv(\"GISBASE\", JANK_GRASS_BASE, 0);
+    setenv(\"GISBASE\", JANK_GRASS_BASE, 1);
     G_set_gisrc_mode(G_GISRC_MODE_FILE);
     G__read_gisrc_env();
     G_init_all();
@@ -122,7 +124,7 @@ int jank_grass_open_session(std::string const &gisdbase,
             gisdbase.c_str(), location.c_str(), mapset.c_str());
     fclose(f);
     setenv(\"GISRC\", gisrc.c_str(), 1);
-    setenv(\"GISBASE\", JANK_GRASS_BASE, 0);
+    setenv(\"GISBASE\", JANK_GRASS_BASE, 1);
     G_set_gisrc_mode(G_GISRC_MODE_FILE);
     G__read_gisrc_env();
     G_init_all();
@@ -225,10 +227,10 @@ int jank_raster_put_row(long fd, std::vector<double> const &row)
     return 0;
 }
 
-/* Read one row as double values. Null cells come back as NaN. */
-std::vector<double> jank_raster_get_row(long fd, long row, long ncols)
+/* Read one active-region row as double values. Null cells come back as NaN. */
+std::vector<double> jank_raster_get_row(long fd, long row)
 {
-    std::vector<double> v((size_t)ncols);
+    std::vector<double> v((size_t)Rast_window_cols());
     Rast_get_d_row((int)fd, v.data(), (int)row);
     return v;
 }
@@ -368,6 +370,10 @@ int jank_vector_write_points(std::string const &name,
    :ns-res (cpp/jank_region_ns_res)
    :ew-res (cpp/jank_region_ew_res)})
 
+(defn- set-region-from-info! [info]
+  (set-region! (:north info) (:south info) (:east info) (:west info)
+               (:rows info) (:cols info)))
+
 ;; ---------- jank API: raster maps ----------
 
 (defn raster-exists? [name] (cpp/jank_raster_exists name))
@@ -391,7 +397,13 @@ int jank_vector_write_points(std::string const &name,
 (defn open-raster-old! [name] (cpp/jank_raster_open_old name))
 (defn close-raster! [fd] (cpp/jank_raster_close fd))
 (defn put-raster-row! [fd row] (cpp/jank_raster_put_row fd row))
-(defn get-raster-row! [fd row ncols] (cpp/jank_raster_get_row fd row ncols))
+
+(defn get-raster-row!
+  "Read one row using the active region's dimensions."
+  [fd row]
+  (if (or (< row 0) (>= row (:rows (region-info))))
+    (throw (ex-info (str "raster row out of range: " row) {:row row}))
+    (cpp/jank_raster_get_row fd row)))
 
 (defn write-raster!
   "Write a rectangular matrix matching the active region as a double raster map.
@@ -421,18 +433,26 @@ int jank_vector_write_points(std::string const &name,
               (finally (close-raster! fd)))))))))
 
 (defn read-raster
-  "Read a whole raster map. Returns {:info {...} :data [[row...] ...]}.
+  "Read a whole raster map in its native region. Returns
+  {:info {...} :data [[row...] ...]} and restores the caller's active region.
   Null cells are returned as NaN."
   [name]
   (let [info (raster-info name)]
     (if (nil? info)
       (throw (ex-info (str "raster map not found: " name) {:name name}))
-      (let [fd (open-raster-old! name)
-            r (:rows info)
-            c (:cols info)
-            data (mapv (fn [row] (get-raster-row! fd row c)) (range r))]
-        (close-raster! fd)
-        {:info info :data data}))))
+      (let [previous-region (region-info)]
+        (try
+          (set-region-from-info! info)
+          (let [fd (open-raster-old! name)]
+            (if (< fd 0)
+              (throw (ex-info (str "cannot open raster map: " name)
+                              {:name name :fd fd}))
+              (try
+                (let [data (mapv (fn [row] (get-raster-row! fd row))
+                                 (range (:rows info)))]
+                  {:info info :data data})
+                (finally (close-raster! fd)))))
+          (finally (set-region-from-info! previous-region)))))))
 
 ;; ---------- jank API: vector maps ----------
 
