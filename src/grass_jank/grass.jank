@@ -247,6 +247,16 @@ int jank_vector_exists(std::string const &name)
     return G_find_vector2(name.c_str(), \"\") != NULL;
 }
 
+int jank_vector_is_3d(std::string const &name)
+{
+    struct Map_info map;
+    if (Vect_open_old(&map, name.c_str(), \"\") < 0)
+        return -1;
+    int result = Vect_is_3d(&map);
+    Vect_close(&map);
+    return result;
+}
+
 int jank_vector_open(std::string const &name)
 {
     if (g_vopen)
@@ -287,7 +297,7 @@ int jank_vector_close()
     return rc;
 }
 
-/* Write a new point vector map. xs/ys must have the same length.
+/* Write a new 2D point vector map. xs/ys must have the same length.
  * Errors: -1 open, -2 input validation, -3 category, -4 append, -5 write,
  * -6 close. */
 int jank_vector_write_points(std::string const &name,
@@ -298,7 +308,7 @@ int jank_vector_write_points(std::string const &name,
     if (xs.size() != ys.size())
         return -2;
     struct Map_info map;
-    if (Vect_open_new(&map, name.c_str(), 1) < 0)
+    if (Vect_open_new(&map, name.c_str(), 0) < 0)
         return -1;
     struct line_pnts *pnts = Vect_new_line_struct();
     struct line_cats *cats = Vect_new_cats_struct();
@@ -489,9 +499,9 @@ int jank_vector_write_points(std::string const &name,
 (defn vector-exists? [name] (not (zero? (cpp/jank_vector_exists name))))
 
 (defn write-points!
-  "Write a point vector map from x and y coordinate vectors and a category.
-  The coordinate vectors must have equal lengths. Existing maps are protected
-  unless {:overwrite? true} is passed explicitly."
+  "Write a 2D point vector map from x and y coordinate vectors and a category.
+  Z values are not accepted or written. The coordinate vectors must have equal
+  lengths. Existing maps are protected unless {:overwrite? true} is passed."
   ([name xs ys cat]
    (write-points! name xs ys cat {}))
   ([name xs ys cat opts]

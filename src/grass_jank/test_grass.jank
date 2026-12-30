@@ -237,6 +237,8 @@ const char *jank_test_grass_base()
                          {:overwrite? true})
     (check! "existing vector returns true"
             (= true (grass/vector-exists? "testpts")))
+    (check! "vector map metadata reports 2D"
+            (= 0 (cpp/jank_vector_is_3d "testpts")))
     (let [feats (grass/read-vector "testpts")]
       (check! "vector feature count" (= 3 (count feats)))
       (check! "vector point coords" (= [[10.0 20.0] [50.0 60.0] [90.0 40.0]]
