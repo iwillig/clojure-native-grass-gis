@@ -46,6 +46,22 @@
                                 rows back))]
       (check! "raster roundtrip" (< err 1e-12)))
 
+    ;; Reading always uses the map's native region and restores the caller's region.
+    (let [expected (:data (grass/read-raster "testrast"))]
+      (grass/set-region! 100 60 100 50 8 10)
+      (let [actual (:data (grass/read-raster "testrast"))
+            restored (grass/region-info)]
+        (check! "raster read with larger active region" (= expected actual))
+        (check! "larger active region restored"
+                (and (= 8 (:rows restored)) (= 10 (:cols restored)))))
+      (grass/set-region! 100 60 100 50 2 3)
+      (let [actual (:data (grass/read-raster "testrast"))
+            restored (grass/region-info)]
+        (check! "raster read with smaller active region" (= expected actual))
+        (check! "smaller active region restored"
+                (and (= 2 (:rows restored)) (= 3 (:cols restored)))))
+      (grass/set-region! 100 60 100 50 4 5))
+
     ;; vector write/read roundtrip
     (grass/write-points! "testpts" [10.0 50.0 90.0] [20.0 60.0 40.0] 7)
     (check! "vector exists" (grass/vector-exists? "testpts"))

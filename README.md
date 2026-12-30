@@ -168,8 +168,12 @@ Raster maps (double precision):
 (grass/raster-info "elevation")   ; cell header map, or nil
 (grass/raster-exists? "elevation")
 ;; low level: open-raster-new! open-raster-old! close-raster!
-;;            put-raster-row! get-raster-row!
+;;            put-raster-row! (get-raster-row! fd row)
 ```
+
+`read-raster` reads in the map's native region and restores the caller's active
+region before returning. The low-level `get-raster-row!` reads one row using the
+active region's dimensions, so its buffer size is never supplied by the caller.
 
 Vector maps:
 
