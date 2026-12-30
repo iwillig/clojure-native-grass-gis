@@ -14,6 +14,13 @@
 
 (defn abs-diff [a b] (if (< a b) (- b a) (- a b)))
 
+(defn capture-exception [f]
+  (try
+    (f)
+    nil
+    (catch cpp/jank.runtime.object_ref e
+      {:message (ex-message e) :data (ex-data e)})))
+
 (defn -main [& args]
   (grass/init!)
   (check! "version is non-empty" (pos? (count (grass/version))))
@@ -36,7 +43,14 @@
     ;; raster write/read roundtrip
     (def rows (mapv (fn [r] (mapv (fn [c] (+ (* 10.0 r) c)) (range 5))) (range 4)))
     (grass/write-raster! "testrast" rows)
-    (check! "raster exists" (grass/raster-exists? "testrast"))
+    (check! "existing raster returns true"
+            (= true (grass/raster-exists? "testrast")))
+    (check! "missing raster returns false"
+            (= false (grass/raster-exists? "missing_rast")))
+    (check! "missing raster conditional takes the missing branch"
+            (= :missing (if (grass/raster-exists? "missing_rast") :exists :missing)))
+    (check! "missing raster predicate works with not"
+            (not (grass/raster-exists? "missing_rast")))
     (let [info (grass/raster-info "testrast")]
       (check! "raster rows" (= 4 (:rows info)))
       (check! "raster cols" (= 5 (:cols info)))
@@ -46,14 +60,27 @@
                                 rows back))]
       (check! "raster roundtrip" (< err 1e-12)))
 
+    (check! "missing vector returns false"
+            (= false (grass/vector-exists? "missing_vector")))
+    (check! "missing vector conditional takes the missing branch"
+            (= :missing (if (grass/vector-exists? "missing_vector") :exists :missing)))
+    (check! "missing vector predicate works with not"
+            (not (grass/vector-exists? "missing_vector")))
     ;; vector write/read roundtrip
     (grass/write-points! "testpts" [10.0 50.0 90.0] [20.0 60.0 40.0] 7)
-    (check! "vector exists" (grass/vector-exists? "testpts"))
+    (check! "existing vector returns true"
+            (= true (grass/vector-exists? "testpts")))
     (let [feats (grass/read-vector "testpts")]
       (check! "vector feature count" (= 3 (count feats)))
       (check! "vector point coords" (= [[10.0 20.0] [50.0 60.0] [90.0 40.0]]
                                        (mapv (fn [f] (first (:points f))) feats)))
       (check! "vector cat" (= 7 (:cat (first feats))))))
+
+  (let [error (capture-exception #(grass/read-vector "missing_vector"))]
+    (check! "read-vector uses the not-found path for a missing map"
+            (and (not (nil? error))
+                 (= "vector map not found: missing_vector" (:message error))
+                 (= {:name "missing_vector"} (:data error)))))
 
   (if (zero? @*failures*)
     (println "ALL TESTS PASSED")
