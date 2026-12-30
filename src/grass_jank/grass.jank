@@ -15,7 +15,9 @@
 #include <cstring>
 #include <unistd.h>
 
-#define JANK_GRASS_BASE \"/usr/lib/grass83\"
+#ifndef JANK_GRASS_BASE
+#error \"JANK_GRASS_BASE must be defined by jank-build.bb\"
+#endif
 
 extern \"C\" {
 #include <grass/gis.h>
@@ -101,7 +103,7 @@ int jank_grass_create_session(std::string const &gisdbase,
             gisdbase.c_str(), location.c_str(), mapset.c_str());
     fclose(f);
     setenv(\"GISRC\", gisrc.c_str(), 1);
-    setenv(\"GISBASE\", JANK_GRASS_BASE, 0);
+    setenv(\"GISBASE\", JANK_GRASS_BASE, 1);
     G_set_gisrc_mode(G_GISRC_MODE_FILE);
     G__read_gisrc_env();
     G_init_all();
@@ -122,7 +124,7 @@ int jank_grass_open_session(std::string const &gisdbase,
             gisdbase.c_str(), location.c_str(), mapset.c_str());
     fclose(f);
     setenv(\"GISRC\", gisrc.c_str(), 1);
-    setenv(\"GISBASE\", JANK_GRASS_BASE, 0);
+    setenv(\"GISBASE\", JANK_GRASS_BASE, 1);
     G_set_gisrc_mode(G_GISRC_MODE_FILE);
     G__read_gisrc_env();
     G_init_all();
