@@ -36,6 +36,12 @@ const char *jank_test_grass_base()
 
 (defn abs-diff [a b] (if (< a b) (- b a) (- a b)))
 
+(defn throws-exception? [f]
+  (try
+    (f)
+    false
+    (catch :default _ true)))
+
 (defn -main [& args]
   (cpp/jank_test_set_gisbase stale-gisbase)
   (grass/init!)
@@ -72,6 +78,26 @@ const char *jank_test_grass_base()
           err (reduce max (mapv (fn [r1 r2] (apply max (mapv abs-diff r1 r2)))
                                 rows back))]
       (check! "raster roundtrip" (< err 1e-12)))
+
+    ;; Invalid matrices are rejected before a native map is opened.
+    (doseq [[label candidate]
+            [["short_rows" [[1.0] [2.0] [3.0] [4.0]]]
+             ["long_rows" [[1.0 2.0 3.0 4.0 5.0 6.0]
+                           [1.0 2.0 3.0 4.0 5.0 6.0]
+                           [1.0 2.0 3.0 4.0 5.0 6.0]
+                           [1.0 2.0 3.0 4.0 5.0 6.0]]]
+             ["ragged_rows" [[1.0 2.0 3.0 4.0 5.0]
+                             [1.0 2.0 3.0 4.0]
+                             [1.0 2.0 3.0 4.0 5.0]
+                             [1.0 2.0 3.0 4.0 5.0]]]
+             ["wrong_row_count" [[1.0 2.0 3.0 4.0 5.0]
+                                 [1.0 2.0 3.0 4.0 5.0]
+                                 [1.0 2.0 3.0 4.0 5.0]]]]]
+      (let [name (str "invalid_" label)]
+        (check! (str label " rejected")
+                (throws-exception? (fn [] (grass/write-raster! name candidate))))
+        (check! (str label " did not create a map")
+                (nil? (grass/raster-info name)))))
 
     ;; Reading always uses the map's native region and restores the caller's region.
     (let [expected (:data (grass/read-raster "testrast"))]

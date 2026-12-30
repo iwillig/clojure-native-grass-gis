@@ -219,9 +219,12 @@ void jank_raster_close(long fd)
     Rast_close((int)fd);
 }
 
-void jank_raster_put_row(long fd, std::vector<double> const &row)
+int jank_raster_put_row(long fd, std::vector<double> const &row)
 {
+    if (row.size() != (size_t)Rast_window_cols())
+        return -1;
     Rast_put_d_row((int)fd, row.data());
+    return 0;
 }
 
 /* Read one active-region row as double values. Null cells come back as NaN. */
@@ -403,15 +406,31 @@ int jank_vector_write_points(std::string const &name,
     (cpp/jank_raster_get_row fd row)))
 
 (defn write-raster!
-  "Write rows (a vector of row vectors of numbers) as a new double raster map."
+  "Write a rectangular matrix matching the active region as a double raster map.
+  Invalid dimensions are rejected before a map is opened."
   [name rows]
-  (let [fd (open-raster-new! name)]
-    (if (< fd 0)
-      (throw (ex-info (str "cannot create raster map: " name) {:name name :fd fd}))
-      (do
-        (doseq [row rows] (put-raster-row! fd row))
-        (close-raster! fd)
-        name))))
+  (let [region (region-info)
+        expected-rows (:rows region)
+        expected-cols (:cols region)
+        actual-rows (count rows)]
+    (if (not= actual-rows expected-rows)
+      (throw (ex-info (str "raster row count does not match active region: " name)
+                      {:name name :expected-rows expected-rows :actual-rows actual-rows}))
+      (if (not (every? (fn [row] (= expected-cols (count row))) rows))
+        (throw (ex-info (str "raster row width does not match active region: " name)
+                        {:name name :expected-cols expected-cols
+                         :row-widths (mapv count rows)}))
+        (let [fd (open-raster-new! name)]
+          (if (< fd 0)
+            (throw (ex-info (str "cannot create raster map: " name) {:name name :fd fd}))
+            (try
+              (doseq [row rows]
+                (let [rc (put-raster-row! fd row)]
+                  (if (not= rc 0)
+                    (throw (ex-info (str "cannot write raster row: " name)
+                                    {:name name :rc rc})))))
+              name
+              (finally (close-raster! fd)))))))))
 
 (defn read-raster
   "Read a whole raster map in its native region. Returns

@@ -202,6 +202,11 @@ Raster maps (double precision):
 ;;            put-raster-row! (get-raster-row! fd row)
 ```
 
+`write-raster!` requires a rectangular matrix whose row and column counts exactly
+match the active region. Invalid dimensions raise an exception before a native
+map is opened. The low-level `put-raster-row!` returns zero on success and a
+nonzero status if the row width does not match the active region.
+
 `read-raster` reads in the map's native region and restores the caller's active
 region before returning. The low-level `get-raster-row!` reads one row using the
 active region's dimensions, so its buffer size is never supplied by the caller.
