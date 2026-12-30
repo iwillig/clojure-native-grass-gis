@@ -3,6 +3,12 @@
 
 ;; Plain-assertion test suite for the native GRASS bindings.
 ;; Run with: lein run -m grass-jank.test-grass
+;;
+;; Repeated runs are isolated and deliberate: each run writes to freshly
+;; named maps (unique suffix) inside the shared test mapset, so the default
+;; no-overwrite writes always see a new destination. The overwrite
+;; regression tests replace those same-run maps only via the explicit
+;; {:overwrite? true} option.
 
 (def ^:dynamic *failures* (atom 0))
 
@@ -13,6 +19,23 @@
         (println "FAIL" label))))
 
 (defn abs-diff [a b] (if (< a b) (- b a) (- a b)))
+
+;; A map name that cannot exist yet, even when the test gisdbase persists
+;; across runs. GRASS map names allow letters, digits and underscores.
+(defn fresh-name [base] (str base "_" (rand-int 1000000000)))
+
+;; True when (f) throws a catchable exception, false when it returns.
+;; jank 0.1-alpha binds the caught value to nil, so only throw/no-throw is
+;; observed here.
+(defn throws? [f]
+  (try
+    (f)
+    false
+    (catch :default _ true)))
+
+(defn max-err [expected actual]
+  (reduce max (mapv (fn [r1 r2] (apply max (mapv abs-diff r1 r2)))
+                    expected actual)))
 
 (defn -main [& args]
   (grass/init!)
@@ -33,27 +56,58 @@
       (check! "region north" (= 100.0 (:north r)))
       (check! "region ew-res" (= 10.0 (:ew-res r))))
 
-    ;; raster write/read roundtrip
-    (def rows (mapv (fn [r] (mapv (fn [c] (+ (* 10.0 r) c)) (range 5))) (range 4)))
-    (grass/write-raster! "testrast" rows)
-    (check! "raster exists" (grass/raster-exists? "testrast"))
-    (let [info (grass/raster-info "testrast")]
-      (check! "raster rows" (= 4 (:rows info)))
-      (check! "raster cols" (= 5 (:cols info)))
-      (check! "raster north" (= 100.0 (:north info))))
-    (let [back (:data (grass/read-raster "testrast"))
-          err (reduce max (mapv (fn [r1 r2] (apply max (mapv abs-diff r1 r2)))
-                                rows back))]
-      (check! "raster roundtrip" (< err 1e-12)))
+    ;; raster write/read roundtrip on a fresh map, default (no-overwrite) arity
+    (let [rows (mapv (fn [r] (mapv (fn [c] (+ (* 10.0 r) c)) (range 5))) (range 4))
+          rname (fresh-name "testrast")]
+      (grass/write-raster! rname rows)
+      (check! "raster exists" (grass/raster-exists? rname))
+      (let [info (grass/raster-info rname)]
+        (check! "raster rows" (= 4 (:rows info)))
+        (check! "raster cols" (= 5 (:cols info)))
+        (check! "raster north" (= 100.0 (:north info))))
+      (check! "raster roundtrip"
+              (< (max-err rows (:data (grass/read-raster rname))) 1e-12))
 
-    ;; vector write/read roundtrip
-    (grass/write-points! "testpts" [10.0 50.0 90.0] [20.0 60.0 40.0] 7)
-    (check! "vector exists" (grass/vector-exists? "testpts"))
-    (let [feats (grass/read-vector "testpts")]
-      (check! "vector feature count" (= 3 (count feats)))
-      (check! "vector point coords" (= [[10.0 20.0] [50.0 60.0] [90.0 40.0]]
-                                       (mapv (fn [f] (first (:points f))) feats)))
-      (check! "vector cat" (= 7 (:cat (first feats))))))
+      ;; regression: default write over an existing raster is rejected with a
+      ;; catchable exception, before any native creation, and leaves the
+      ;; existing map untouched
+      (check! "raster default overwrite rejected"
+              (throws? (fn [] (grass/write-raster! rname rows))))
+      (check! "raster untouched after rejected overwrite"
+              (< (max-err rows (:data (grass/read-raster rname))) 1e-12))
+
+      ;; regression: explicit {:overwrite? true} deliberately replaces the map
+      (let [rows2 (mapv (fn [r] (mapv (fn [c] (- 100.0 (+ (* 10.0 r) c))) (range 5)))
+                        (range 4))]
+        (grass/write-raster! rname rows2 {:overwrite? true})
+        (check! "raster explicit overwrite"
+                (< (max-err rows2 (:data (grass/read-raster rname))) 1e-12))))
+
+    ;; vector write/read roundtrip on a fresh map, default (no-overwrite) arity
+    (let [vname (fresh-name "testpts")]
+      (grass/write-points! vname [10.0 50.0 90.0] [20.0 60.0 40.0] 7)
+      (check! "vector exists" (grass/vector-exists? vname))
+      (let [feats (grass/read-vector vname)]
+        (check! "vector feature count" (= 3 (count feats)))
+        (check! "vector point coords" (= [[10.0 20.0] [50.0 60.0] [90.0 40.0]]
+                                         (mapv (fn [f] (first (:points f))) feats)))
+        (check! "vector cat" (= 7 (:cat (first feats)))))
+
+      ;; regression: default write over an existing vector is rejected with a
+      ;; catchable exception, before any native creation, and leaves the
+      ;; existing map untouched
+      (check! "vector default overwrite rejected"
+              (throws? (fn [] (grass/write-points! vname [1.0] [2.0] 3))))
+      (check! "vector untouched after rejected overwrite"
+              (= 3 (count (grass/read-vector vname))))
+
+      ;; regression: explicit {:overwrite? true} deliberately replaces the map
+      (grass/write-points! vname [1.0 2.0] [3.0 4.0] 9 {:overwrite? true})
+      (let [feats (grass/read-vector vname)]
+        (check! "vector explicit overwrite feature count" (= 2 (count feats)))
+        (check! "vector explicit overwrite coords"
+                (= [[1.0 3.0] [2.0 4.0]] (mapv (fn [f] (first (:points f))) feats)))
+        (check! "vector explicit overwrite cat" (= 9 (:cat (first feats)))))))
 
   (if (zero? @*failures*)
     (println "ALL TESTS PASSED")

@@ -16,6 +16,10 @@
 ;; Run with:
 ;;   distrobox enter jank -- bash -lc \
 ;;     'cd /var/home/iwillig/development/clojure-native-grass-gis && lein run -m grass-jank.example'
+;;
+;; The example reuses fixed map names in a persistent gisdbase, so every
+;; write passes {:overwrite? true} to deliberately replace the maps from
+;; previous runs; the default write arity would reject an existing map.
 
 (defn abs-diff [a b] (if (< a b) (- b a) (- a b)))
 
@@ -57,7 +61,7 @@
                                   25.0))))
                   (range (:cols region))))
           (range (:rows region))))
-  (grass/write-raster! "dem" dem)
+  (grass/write-raster! "dem" dem {:overwrite? true})
   (println "wrote raster: dem" (pr-str (dissoc (grass/raster-info "dem") :name)))
 
   ;; 4. slope = gradient magnitude at each cell (finite differences / res)
@@ -79,7 +83,7 @@
                       (+ (abs-diff dzdx 0.0) (abs-diff dzdy 0.0))))
                   (range cols)))
           (range rows)))
-  (grass/write-raster! "slope" slope)
+  (grass/write-raster! "slope" slope {:overwrite? true})
   (def slope-flat (apply concat slope))
   (println "slope min/max:" (apply min slope-flat) (apply max slope-flat))
 
@@ -88,7 +92,7 @@
     (mapv (fn [row] (mapv (fn [s] (cond (< s 2.0) 1.0 (< s 4.0) 2.0 :else 3.0))
                          row))
           slope))
-  (grass/write-raster! "slope_class" slope-class)
+  (grass/write-raster! "slope_class" slope-class {:overwrite? true})
   (def hist (reduce (fn [m v] (update m v (fn [n] (inc (or n 0)))))
                     {}
                     (apply concat slope-class)))
@@ -104,7 +108,8 @@
   (grass/write-points! "sample_sites"
                        (mapv first flat-coords)
                        (mapv second flat-coords)
-                       1)
+                       1
+                       {:overwrite? true})
   (def feats (grass/read-vector "sample_sites"))
   (println "sample_sites:" (count feats) "points")
   (doseq [f feats]

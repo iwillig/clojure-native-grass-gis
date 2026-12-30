@@ -25,6 +25,9 @@ distrobox (Ubuntu 24.04, jank `0.1-alpha`, Leiningen `2.10.0`, GRASS GIS
   (double precision, null cells read back as NaN)
 - Vector maps: `write-points!`, `read-vector`, `vector-exists?` (points/lines,
   categories)
+- Overwrite protection: `write-raster!` and `write-points!` refuse to replace
+  an existing map by default and require an explicit `{:overwrite? true}`
+  option to do so (see "Overwrite protection" below)
 
 The host also has GRASS GIS `8.5.0`. The examples use the distrobox
 installation.
@@ -164,20 +167,46 @@ Raster maps (double precision):
 
 ```clojure
 (grass/write-raster! "elevation" [[1.0 2.0] [3.0 4.0]])  ; rows of row-vectors
+(grass/write-raster! "elevation" rows {:overwrite? true}) ; deliberate replace
 (grass/read-raster "elevation")   ; {:info {...} :data [[...] ...]} (nulls = NaN)
 (grass/raster-info "elevation")   ; cell header map, or nil
 (grass/raster-exists? "elevation")
-;; low level: open-raster-new! open-raster-old! close-raster!
-;;            put-raster-row! get-raster-row!
+;; low level (no existing-map checks): open-raster-new! open-raster-old!
+;;            close-raster! put-raster-row! get-raster-row!
 ```
 
 Vector maps:
 
 ```clojure
 (grass/write-points! "sites" [x1 x2 ...] [y1 y2 ...] cat)
+(grass/write-points! "sites" xs ys cat {:overwrite? true}) ; deliberate replace
 (grass/read-vector "sites")  ; [{:type 1 :cat 7 :points [[x y] ...]} ...]
 (grass/vector-exists? "sites")
 ```
+
+### Overwrite protection
+
+`write-raster!` and `write-points!` are safe by default: writing to a name
+that already exists throws a catchable `ex-info` exception (with `{:name ...}`
+as the exception data) **before** any native map is created or deleted, and
+the existing map is left untouched. The original arities
+(`[name rows]` and `[name xs ys cat]`) keep this no-overwrite behavior.
+
+Replacing an existing map requires the explicit options arity:
+
+```clojure
+(grass/write-raster! "elevation" rows {:overwrite? true})
+(grass/write-points! "sites" xs ys cat {:overwrite? true})
+```
+
+With `{:overwrite? true}` the native GRASS open calls replace the existing
+destination (GRASS itself warns when a vector map is replaced). Any other
+option value, or no options map, keeps the safe default. The low-level
+`open-raster-new!` / native write wrappers perform no existing-map checks;
+use the high-level write functions to get overwrite protection. Examples and
+tests that reuse fixed map names across runs pass `{:overwrite? true}`
+deliberately, while the test suite otherwise writes to freshly named maps so
+repeated runs stay isolated.
 
 ## Notes and pitfalls
 
@@ -195,6 +224,10 @@ Vector maps:
   mapset — use `G_find_raster2(name, "")` instead.
 - GRASS fatal errors terminate the process; a custom error routine is
   installed so messages still reach stderr.
+- `write-raster!` and `write-points!` reject an existing destination map by
+  default (catchable exception, before any native creation); pass
+  `{:overwrite? true}` to replace a map deliberately — see "Overwrite
+  protection" above.
 - jank runs inside the `jank` distrobox; GRASS 8.3.2 there is used for the
   native binding (the host's 8.5.0 is not visible inside the container).
 

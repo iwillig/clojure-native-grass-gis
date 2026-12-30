@@ -280,7 +280,9 @@ void jank_vector_close()
     }
 }
 
-/* Write a new point vector map. xs/ys must have the same length. */
+/* Write a point vector map. xs/ys must have the same length. GRASS replaces
+ * an existing map of the same name (with a warning), so callers must check
+ * for an existing destination first. */
 int jank_vector_write_points(std::string const &name,
                               std::vector<double> const &xs,
                               std::vector<double> const &ys, long cat)
@@ -384,6 +386,9 @@ int jank_vector_write_points(std::string const &name,
      :ew-res (cpp/jank_raster_head_ew_res)}
     nil))
 
+;; Low-level raster open/close/row access. These are raw native wrappers:
+;; they perform no existing-map checks, so prefer write-raster! for creating
+;; maps. open-raster-new! replaces an existing destination on close.
 (defn open-raster-new! [name] (cpp/jank_raster_open_new name))
 (defn open-raster-old! [name] (cpp/jank_raster_open_old name))
 (defn close-raster! [fd] (cpp/jank_raster_close fd))
@@ -391,15 +396,26 @@ int jank_vector_write_points(std::string const &name,
 (defn get-raster-row! [fd row ncols] (cpp/jank_raster_get_row fd row ncols))
 
 (defn write-raster!
-  "Write rows (a vector of row vectors of numbers) as a new double raster map."
-  [name rows]
-  (let [fd (open-raster-new! name)]
-    (if (< fd 0)
-      (throw (ex-info (str "cannot create raster map: " name) {:name name :fd fd}))
-      (do
-        (doseq [row rows] (put-raster-row! fd row))
-        (close-raster! fd)
-        name))))
+  "Write rows (a vector of row vectors of numbers) as a double raster map.
+
+  Safe by default: if a raster map named `name` already exists, this throws
+  a catchable ex-info exception before any native map is created or deleted,
+  leaving the existing map untouched. Pass {:overwrite? true} as `opts` to
+  deliberately replace an existing destination map."
+  ([name rows]
+   (write-raster! name rows {}))
+  ([name rows opts]
+   (if (and (= 1 (cpp/jank_raster_exists name)) (not (:overwrite? opts)))
+     (throw (ex-info (str "raster map already exists: " name
+                          "; pass {:overwrite? true} to overwrite it")
+                     {:name name}))
+     (let [fd (open-raster-new! name)]
+       (if (< fd 0)
+         (throw (ex-info (str "cannot create raster map: " name) {:name name :fd fd}))
+         (do
+           (doseq [row rows] (put-raster-row! fd row))
+           (close-raster! fd)
+           name))))))
 
 (defn read-raster
   "Read a whole raster map. Returns {:info {...} :data [[row...] ...]}.
@@ -420,12 +436,23 @@ int jank_vector_write_points(std::string const &name,
 (defn vector-exists? [name] (cpp/jank_vector_exists name))
 
 (defn write-points!
-  "Write a new point vector map from x and y coordinate vectors and a category."
-  [name xs ys cat]
-  (let [rc (cpp/jank_vector_write_points name xs ys cat)]
-    (if (not= rc 0)
-      (throw (ex-info (str "cannot create vector map: " name) {:name name :rc rc}))
-      name)))
+  "Write a point vector map from x and y coordinate vectors and a category.
+
+  Safe by default: if a vector map named `name` already exists, this throws
+  a catchable ex-info exception before any native map is created or deleted,
+  leaving the existing map untouched. Pass {:overwrite? true} as `opts` to
+  deliberately replace an existing destination map."
+  ([name xs ys cat]
+   (write-points! name xs ys cat {}))
+  ([name xs ys cat opts]
+   (if (and (= 1 (cpp/jank_vector_exists name)) (not (:overwrite? opts)))
+     (throw (ex-info (str "vector map already exists: " name
+                          "; pass {:overwrite? true} to overwrite it")
+                     {:name name}))
+     (let [rc (cpp/jank_vector_write_points name xs ys cat)]
+       (if (not= rc 0)
+         (throw (ex-info (str "cannot create vector map: " name) {:name name :rc rc}))
+         name)))))
 
 (defn read-vector
   "Read all features of a vector map. Returns a vector of
