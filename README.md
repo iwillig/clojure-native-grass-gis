@@ -179,6 +179,12 @@ Vector maps:
 (grass/vector-exists? "sites")
 ```
 
+Native statuses checked by these functions are propagated as jank exceptions
+instead of being treated as successful EOF or writes. Raster and vector handles
+are closed on exceptional exits as well as normal completion. In the vector API,
+`-2` is GRASS's EOF status and `-1` is a read error; only EOF returns the
+accumulated features. GRASS fatal errors still terminate the process.
+
 ## Notes and pitfalls
 
 - GRASS C headers must be included inside `extern "C" { ... }` in `cpp/raw`.

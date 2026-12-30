@@ -254,7 +254,7 @@ int jank_vector_open(std::string const &name)
     return 0;
 }
 
-/* Returns the geometry type of the next line (> 0), 0 at end of map. */
+/* Returns the geometry type (> 0), -2 at end of map, or -1 on error. */
 int jank_vector_next_line()
 {
     if (!g_vopen)
@@ -268,16 +268,18 @@ double jank_vector_point_y(long i) { return g_vpnts->y[i]; }
 long jank_vector_n_cats() { return g_vcats->n_cats; }
 long jank_vector_cat(long i) { return g_vcats->cat[i]; }
 
-void jank_vector_close()
+int jank_vector_close()
 {
+    int rc = 0;
     if (g_vopen) {
-        Vect_close(&g_vmap);
+        rc = Vect_close(&g_vmap);
         Vect_destroy_line_struct(g_vpnts);
         Vect_destroy_cats_struct(g_vcats);
         g_vpnts = NULL;
         g_vcats = NULL;
         g_vopen = 0;
     }
+    return rc;
 }
 
 /* Write a new point vector map. xs/ys must have the same length. */
@@ -285,21 +287,30 @@ int jank_vector_write_points(std::string const &name,
                               std::vector<double> const &xs,
                               std::vector<double> const &ys, long cat)
 {
+    int rc = 0;
     struct Map_info map;
     if (Vect_open_new(&map, name.c_str(), 1) < 0)
         return -1;
     struct line_pnts *pnts = Vect_new_line_struct();
     struct line_cats *cats = Vect_new_cats_struct();
-    Vect_cat_set(cats, 1, (int)cat);
-    for (size_t i = 0; i < xs.size(); i++) {
+    if (Vect_cat_set(cats, 1, (int)cat) <= 0)
+        rc = -2;
+    for (size_t i = 0; rc == 0 && i < xs.size(); i++) {
         Vect_reset_line(pnts);
-        Vect_append_point(pnts, xs[i], ys[i], 0.0);
-        Vect_write_line(&map, GV_POINT, pnts, cats);
+        if (Vect_append_point(pnts, xs[i], ys[i], 0.0) < 0) {
+            rc = -3;
+            break;
+        }
+        if (Vect_write_line(&map, GV_POINT, pnts, cats) < 0) {
+            rc = -4;
+            break;
+        }
     }
     Vect_destroy_line_struct(pnts);
     Vect_destroy_cats_struct(cats);
-    Vect_close(&map);
-    return 0;
+    if (Vect_close(&map) != 0 && rc == 0)
+        rc = -5;
+    return rc;
 }
 ")
 
@@ -396,10 +407,10 @@ int jank_vector_write_points(std::string const &name,
   (let [fd (open-raster-new! name)]
     (if (< fd 0)
       (throw (ex-info (str "cannot create raster map: " name) {:name name :fd fd}))
-      (do
+      (try
         (doseq [row rows] (put-raster-row! fd row))
-        (close-raster! fd)
-        name))))
+        name
+        (finally (close-raster! fd))))))
 
 (defn read-raster
   "Read a whole raster map. Returns {:info {...} :data [[row...] ...]}.
@@ -408,12 +419,16 @@ int jank_vector_write_points(std::string const &name,
   (let [info (raster-info name)]
     (if (nil? info)
       (throw (ex-info (str "raster map not found: " name) {:name name}))
-      (let [fd (open-raster-old! name)
-            r (:rows info)
-            c (:cols info)
-            data (mapv (fn [row] (get-raster-row! fd row c)) (range r))]
-        (close-raster! fd)
-        {:info info :data data}))))
+      (let [fd (open-raster-old! name)]
+        (if (< fd 0)
+          (throw (ex-info (str "cannot open raster map: " name)
+                          {:name name :fd fd}))
+          (try
+            (let [r (:rows info)
+                  c (:cols info)
+                  data (mapv (fn [row] (get-raster-row! fd row c)) (range r))]
+              {:info info :data data})
+            (finally (close-raster! fd))))))))
 
 ;; ---------- jank API: vector maps ----------
 
@@ -429,7 +444,7 @@ int jank_vector_write_points(std::string const &name,
 
 (defn read-vector
   "Read all features of a vector map. Returns a vector of
-  {:type t :cat c :points [[x y] ...]} maps."
+  {:type t :cat c :points [[x y] ...]} maps. Read errors raise an exception."
   [name]
   (if (not (vector-exists? name))
     (throw (ex-info (str "vector map not found: " name) {:name name}))
@@ -437,16 +452,21 @@ int jank_vector_write_points(std::string const &name,
       (let [rc (cpp/jank_vector_open name)]
         (if (not= rc 0)
           (throw (ex-info (str "cannot open vector map: " name) {:name name :rc rc}))))
-      (loop [acc []]
-        (let [t (cpp/jank_vector_next_line)]
-          (if (> t 0)
-            (let [n (cpp/jank_vector_n_points)
-                  pts (mapv (fn [i] [(cpp/jank_vector_point_x i)
-                                     (cpp/jank_vector_point_y i)])
-                            (range n))
-                  nc (cpp/jank_vector_n_cats)
-                  cat (if (> nc 0) (cpp/jank_vector_cat 0) nil)]
-              (recur (conj acc {:type t :cat cat :points pts})))
-            (do
-              (cpp/jank_vector_close)
-              acc)))))))
+      (try
+        (loop [acc []]
+          (let [t (cpp/jank_vector_next_line)]
+            (cond
+              (> t 0)
+              (let [n (cpp/jank_vector_n_points)
+                    pts (mapv (fn [i] [(cpp/jank_vector_point_x i)
+                                       (cpp/jank_vector_point_y i)])
+                              (range n))
+                    nc (cpp/jank_vector_n_cats)
+                    cat (if (> nc 0) (cpp/jank_vector_cat 0) nil)]
+                (recur (conj acc {:type t :cat cat :points pts})))
+
+              (= t -2) acc
+
+              :else (throw (ex-info (str "cannot read vector map: " name)
+                                    {:name name :rc t})))))
+        (finally (cpp/jank_vector_close))))))
