@@ -179,6 +179,10 @@ Vector maps:
 (grass/vector-exists? "sites")
 ```
 
+`write-points!` creates 2D maps from x/y coordinates only; it does not accept or
+write z values. Any future 3D support would need an explicit API that preserves
+z values when reading.
+
 ## Notes and pitfalls
 
 - GRASS C headers must be included inside `extern "C" { ... }` in `cpp/raw`.
