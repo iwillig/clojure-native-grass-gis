@@ -43,7 +43,7 @@ distrobox enter jank -- bash -lc \
 
 ```text
 project.clj                 Leiningen project (lein-jank plugin)
-jank-build.bb               native include/link flags for the jank build
+jank-build.bb               detected/configured native paths for the jank build
 src/
   grass_jank/
     grass.jank              the reusable native jank library
@@ -67,19 +67,50 @@ C++ wrapper functions live in one `cpp/raw` block and take/return
 `std::string` / `std::vector<double>`, which jank converts to and from jank
 strings and vectors automatically.
 
-The build script uses these Ubuntu paths:
+The build script detects one consistent set of native paths by default:
 
 ```text
-Include directories: /usr/lib/grass83/include
-                     /usr/include/gdal          (ogr_api.h for vector.h)
-                     /usr/include/postgresql    (libpq-fe.h for vector.h)
-Library directory:   /usr/lib/grass83/lib
+GRASS base:          grass --config path
+GRASS includes:      <GRASS base>/include
+GRASS libraries:     <GRASS base>/lib
+GDAL includes:       pkg-config --variable=includedir gdal
+PostgreSQL includes: pkg-config --variable=includedir libpq
 Libraries:           grass_gis grass_raster grass_vector
 ```
 
-Adjust these paths for another GRASS installation. The Ubuntu `grass.pc`
-file points to `/usr/lib/grass8.3`, which does not exist on this system, so
-the build script uses the actual `/usr/lib/grass83` paths.
+GRASS uses `grass --config path` rather than its pkg-config cflags, which are
+not reliable on every system. In the existing distrobox, detection selects
+`/usr/lib/grass83`, `/usr/include/gdal`, and `/usr/include/postgresql`.
+
+Each detected path can be overridden independently with an absolute path in
+the environment:
+
+- `GRASS_BASE`: the GRASS installation prefix containing `include` and `lib`.
+  This one value selects the GRASS include directory, library directory, and
+  runtime base together.
+- `GDAL_INCLUDE_DIR`: the directory containing GDAL headers such as
+  `ogr_api.h`.
+- `POSTGRESQL_INCLUDE_DIR`: the directory containing `libpq-fe.h`.
+
+For example:
+
+```bash
+GRASS_BASE=/opt/grass83 \
+GDAL_INCLUDE_DIR=/opt/gdal/include \
+POSTGRESQL_INCLUDE_DIR=/opt/postgresql/include \
+lein run
+```
+
+Unset variables use the detection commands above. If detection fails, the
+build stops and names the variable that can be set explicitly. The build
+tracks these overrides and `PATH` (lein-jank also tracks `PKG_CONFIG_PATH`),
+so changing the configuration triggers recompilation.
+
+The selected GRASS base is compiled into the binding as `JANK_GRASS_BASE`.
+Both session creation and session opening set the process `GISBASE` to that
+exact value, replacing any pre-existing value. A stale environment setting
+therefore cannot silently make the runtime use a different GRASS installation
+from the one selected at build time.
 
 ## Run the example and the tests
 
@@ -168,9 +199,18 @@ Raster maps (double precision):
 (grass/read-raster "elevation")   ; {:info {...} :data [[...] ...]} (nulls = NaN)
 (grass/raster-info "elevation")   ; cell header map, or nil
 (grass/raster-exists? "elevation")
-;; low level: open-raster-new! open-raster-old! close-raster!
-;;            put-raster-row! get-raster-row!
+;; low level (no existing-map checks): open-raster-new! open-raster-old!
+;;            close-raster! put-raster-row! (get-raster-row! fd row)
 ```
+
+`write-raster!` requires a rectangular matrix whose row and column counts exactly
+match the active region. Invalid dimensions raise an exception before a native
+map is opened. The low-level `put-raster-row!` returns zero on success and a
+nonzero status if the row width does not match the active region.
+
+`read-raster` reads in the map's native region and restores the caller's active
+region before returning. The low-level `get-raster-row!` reads one row using the
+active region's dimensions, so its buffer size is never supplied by the caller.
 
 Vector maps:
 
@@ -180,6 +220,36 @@ Vector maps:
 (grass/vector-exists? "sites")
 ```
 
+### Overwrite protection
+
+`write-raster!` and `write-points!` are safe by default: writing to a name
+that already exists throws a catchable `ex-info` exception (with `{:name ...}`
+as the exception data) **before** any native map is created or deleted, and
+the existing map is left untouched. The original arities
+(`[name rows]` and `[name xs ys cat]`) keep this no-overwrite behavior.
+Raster dimensions are validated before the existing-map guard or native open.
+
+Replacing an existing map requires the explicit options arity:
+
+```clojure
+(grass/write-raster! "elevation" rows {:overwrite? true})
+(grass/write-points! "sites" xs ys cat {:overwrite? true})
+```
+
+With `{:overwrite? true}` the native GRASS open calls replace the existing
+destination (GRASS itself warns when a vector map is replaced). Any other
+option value, or no options map, keeps the safe default. The low-level
+`open-raster-new!` / native write wrappers perform no existing-map checks;
+use the high-level write functions to get overwrite protection. Examples and
+fixed-name tests that deliberately replace earlier runs pass
+`{:overwrite? true}`; overwrite regression tests use fresh map names.
+
+Native statuses checked by these functions are propagated as jank exceptions
+instead of being treated as successful EOF or writes. Raster and vector handles
+are closed on exceptional exits as well as normal completion. In the vector API,
+`-2` is GRASS's EOF status and `-1` is a read error; only EOF returns the
+accumulated features. GRASS fatal errors still terminate the process.
+
 ## Notes and pitfalls
 
 - GRASS C headers must be included inside `extern "C" { ... }` in `cpp/raw`.
@@ -187,8 +257,9 @@ Vector maps:
   `G_GISRC_MODE_MEMORY` before `G_setenv*`/`G_gisdbase` are used to build a
   new location; afterwards a GISRC file is written, `GISRC` is set in the
   process environment, mode is switched back to `G_GISRC_MODE_FILE`, and
-  `G__read_gisrc_env()` + `G_init_all()` activate the session. `GISBASE` must
-  also point at the GRASS installation (`/usr/lib/grass83` here).
+  `G__read_gisrc_env()` + `G_init_all()` activate the session. `GISBASE` is
+  overwritten with the compiled `JANK_GRASS_BASE` on every create/open so it
+  always matches the selected build installation.
 - A `struct Cell_head` must have its 3D fields filled (`rows3`, `cols3`,
   `depths`, `ew_res3`, `ns_res3`, `tb_res`, `top`, `bottom`) or GRASS fatals
   with "Invalid 3D cols field".
