@@ -282,7 +282,9 @@ int jank_vector_close()
     return rc;
 }
 
-/* Write a new point vector map. xs/ys must have the same length. */
+/* Write a new point vector map. xs/ys must have the same length.
+ * Errors: -1 open, -2 input validation, -3 category, -4 append, -5 write,
+ * -6 close. */
 int jank_vector_write_points(std::string const &name,
                               std::vector<double> const &xs,
                               std::vector<double> const &ys, long cat)
@@ -294,22 +296,22 @@ int jank_vector_write_points(std::string const &name,
     struct line_pnts *pnts = Vect_new_line_struct();
     struct line_cats *cats = Vect_new_cats_struct();
     if (Vect_cat_set(cats, 1, (int)cat) <= 0)
-        rc = -2;
+        rc = -3;
     for (size_t i = 0; rc == 0 && i < xs.size(); i++) {
         Vect_reset_line(pnts);
         if (Vect_append_point(pnts, xs[i], ys[i], 0.0) < 0) {
-            rc = -3;
+            rc = -4;
             break;
         }
         if (Vect_write_line(&map, GV_POINT, pnts, cats) < 0) {
-            rc = -4;
+            rc = -5;
             break;
         }
     }
     Vect_destroy_line_struct(pnts);
     Vect_destroy_cats_struct(cats);
     if (Vect_close(&map) != 0 && rc == 0)
-        rc = -5;
+        rc = -6;
     return rc;
 }
 ")
