@@ -106,7 +106,9 @@ in pure jank and writes it with `write-raster!`, reads it back with
 `read-raster`, computes a slope raster by finite differences, classifies it
 into low/medium/high and builds a histogram in jank, then writes 25 sample
 points with `write-points!` and extracts the DEM value at each point
-(`raster-at`, like `v.what.rast` but in jank). Output:
+(`raster-at`, like `v.what.rast` but in jank). `raster-at` returns `nil` outside
+the region; west and north edges are included, while east and south edges are
+excluded. Output:
 
 ```text
 GRASS 8.3.2 (2024)
