@@ -25,11 +25,23 @@
 (defn cell-x [info col] (+ (:west info) (* (+ col 0.5) (:ew-res info))))
 (defn cell-y [info row] (- (:north info) (* (+ row 0.5) (:ns-res info))))
 
-;; raster value at a map coordinate (point-in-raster lookup)
-(defn raster-at [data info x y]
-  (let [col (int (/ (- x (:west info)) (:ew-res info)))
-        row (int (/ (- (:north info) y) (:ns-res info)))]
-    (nth (nth data row) col)))
+(defn raster-at
+  "Return the raster value at map coordinate x/y, or nil outside the region.
+  West and north edges are included; east and south edges are excluded."
+  [data info x y]
+  (if (or (< x (:west info))
+          (>= x (:east info))
+          (> y (:north info))
+          (<= y (:south info)))
+    nil
+    (let [col-offset (/ (- x (:west info)) (:ew-res info))
+          row-offset (/ (- (:north info) y) (:ns-res info))
+          col (int (cpp/floor (cpp/cast cpp/double col-offset)))
+          row (int (cpp/floor (cpp/cast cpp/double row-offset)))]
+      (if (or (< col 0) (>= col (:cols info))
+              (< row 0) (>= row (:rows info)))
+        nil
+        (nth (nth data row) col)))))
 
 (defn slope-raster
   "Euclidean gradient magnitude using centered interior and one-sided

@@ -68,6 +68,38 @@ const char *jank_test_grass_base()
     (catch :default _ true)))
 
 (defn -main [& args]
+  (let [info {:rows 2 :cols 2
+              :north 40.0 :south 0.0 :east 50.0 :west 0.0
+              :ns-res 20.0 :ew-res 25.0}
+        data [[1.0 2.0]
+              [3.0 4.0]]]
+    (check! "raster-at valid cell centers retain their values"
+            (= [1.0 2.0 3.0 4.0]
+               [(example/raster-at data info 12.5 30.0)
+                (example/raster-at data info 37.5 30.0)
+                (example/raster-at data info 12.5 10.0)
+                (example/raster-at data info 37.5 10.0)]))
+    (check! "raster-at includes the west edge"
+            (= 1.0 (example/raster-at data info 0.0 30.0)))
+    (check! "raster-at includes the north edge"
+            (= 1.0 (example/raster-at data info 12.5 40.0)))
+    (check! "raster-at includes cells just inside the east edge"
+            (= 2.0 (example/raster-at data info 49.5 30.0)))
+    (check! "raster-at includes cells just inside the south edge"
+            (= 3.0 (example/raster-at data info 12.5 0.5)))
+    (check! "raster-at rejects a fractional coordinate just outside west"
+            (nil? (example/raster-at data info -0.5 30.0)))
+    (check! "raster-at rejects a fractional coordinate just outside north"
+            (nil? (example/raster-at data info 12.5 40.5)))
+    (check! "raster-at excludes the east edge"
+            (nil? (example/raster-at data info 50.0 30.0)))
+    (check! "raster-at rejects a fractional coordinate just outside east"
+            (nil? (example/raster-at data info 50.5 30.0)))
+    (check! "raster-at excludes the south edge"
+            (nil? (example/raster-at data info 12.5 0.0)))
+    (check! "raster-at rejects a fractional coordinate just outside south"
+            (nil? (example/raster-at data info 12.5 -0.5))))
+
   ;; Centered derivative magnitudes are 12/4 = 3 and 16/4 = 4.
   (let [info {:rows 3 :cols 3 :ew-res 2.0 :ns-res 2.0}
         data [[0.0 0.0 0.0]
