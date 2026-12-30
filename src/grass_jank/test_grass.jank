@@ -1,5 +1,6 @@
 (ns grass-jank.test-grass
-  (:require [grass-jank.grass :as grass]))
+  (:require [grass-jank.grass :as grass]
+            [grass-jank.example :as example]))
 
 ;; Plain-assertion test suite for the native GRASS bindings.
 ;; Run with: lein run -m grass-jank.test-grass
@@ -15,6 +16,38 @@
 (defn abs-diff [a b] (if (< a b) (- b a) (- a b)))
 
 (defn -main [& args]
+  ;; Centered derivative magnitudes are 12/4 = 3 and 16/4 = 4.
+  (let [info {:rows 3 :cols 3 :ew-res 2.0 :ns-res 2.0}
+        data [[0.0 0.0 0.0]
+              [0.0 0.0 12.0]
+              [0.0 16.0 0.0]]
+        slope (example/slope-raster data info)]
+    (check! "slope interior Euclidean known answer"
+            (< (abs-diff (nth (nth slope 1) 1) 5.0) 1e-12)))
+
+  ;; z = 3x + 4y on 2x2 cells has gradient magnitude 5 at every corner.
+  (let [info {:rows 2 :cols 2 :ew-res 2.0 :ns-res 2.0}
+        data [[15.0 21.0]
+              [7.0 13.0]]
+        slope (example/slope-raster data info)]
+    (check! "slope northwest one-sided boundary known answer"
+            (< (abs-diff (nth (nth slope 0) 0) 5.0) 1e-12))
+    (check! "slope northeast one-sided boundary known answer"
+            (< (abs-diff (nth (nth slope 0) 1) 5.0) 1e-12))
+    (check! "slope southwest one-sided boundary known answer"
+            (< (abs-diff (nth (nth slope 1) 0) 5.0) 1e-12))
+    (check! "slope southeast one-sided boundary known answer"
+            (< (abs-diff (nth (nth slope 1) 1) 5.0) 1e-12)))
+
+  ;; The same 3-4-5 gradient on non-square 2x5 cells must remain 5.
+  (let [info {:rows 3 :cols 3 :ew-res 2.0 :ns-res 5.0}
+        data [[53.0 59.0 65.0]
+              [33.0 39.0 45.0]
+              [13.0 19.0 25.0]]
+        slope (example/slope-raster data info)]
+    (check! "slope non-square cells use separate ew/ns resolutions"
+            (< (abs-diff (nth (nth slope 1) 1) 5.0) 1e-12)))
+
   (grass/init!)
   (check! "version is non-empty" (pos? (count (grass/version))))
   (check! "config path is non-empty" (pos? (count (grass/config-path))))

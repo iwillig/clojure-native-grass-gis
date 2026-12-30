@@ -103,8 +103,9 @@ distrobox enter jank -- bash -lc \
 
 It creates a native session, sets a 20x20 region, builds a synthetic DEM hill
 in pure jank and writes it with `write-raster!`, reads it back with
-`read-raster`, computes a slope raster by finite differences, classifies it
-into low/medium/high and builds a histogram in jank, then writes 25 sample
+`read-raster`, computes Euclidean gradient magnitude using centered interior
+and one-sided boundary finite differences, classifies it into low/medium/high
+and builds a histogram in jank, then writes 25 sample
 points with `write-points!` and extracts the DEM value at each point
 (`raster-at`, like `v.what.rast` but in jank). Output:
 
@@ -113,8 +114,8 @@ GRASS 8.3.2 (2024)
 session: /tmp/jank-grass-example terrain user1
 region: {:rows 20, :cols 20, :north 100.0, :south 0.0, :east 100.0, :west 0.0, :ns-res 5.0, :ew-res 5.0}
 wrote raster: dem {:rows 20, :cols 20, ...}
-slope min/max: 0.4 6.8
-slope_class histogram {1=low 2=med 3=high}: {2.0 184, 3.0 176, 1.0 40}
+slope min/max: 0.28284271247461906 5.091168824543142
+slope_class histogram {1=low 2=med 3=high}: {3.0 76, 2.0 244, 1.0 80}
 sample_sites: 25 points
   site [42.5 57.5] -> dem = 95.5
   ...
