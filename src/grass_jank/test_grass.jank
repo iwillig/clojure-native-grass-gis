@@ -1,10 +1,32 @@
 (ns grass-jank.test-grass
   (:require [grass-jank.grass :as grass]))
 
+(cpp/raw "
+#include <cstdlib>
+#include <string>
+
+void jank_test_set_gisbase(std::string const &value)
+{
+    setenv(\"GISBASE\", value.c_str(), 1);
+}
+
+std::string jank_test_gisbase()
+{
+    const char *value = getenv(\"GISBASE\");
+    return value ? std::string(value) : std::string(\"\");
+}
+
+const char *jank_test_grass_base()
+{
+    return JANK_GRASS_BASE;
+}
+")
+
 ;; Plain-assertion test suite for the native GRASS bindings.
 ;; Run with: lein run -m grass-jank.test-grass
 
 (def ^:dynamic *failures* (atom 0))
+(def stale-gisbase "/tmp/jank-grass-stale")
 
 (defn check! [label ok]
   (if ok
@@ -15,6 +37,7 @@
 (defn abs-diff [a b] (if (< a b) (- b a) (- a b)))
 
 (defn -main [& args]
+  (cpp/jank_test_set_gisbase stale-gisbase)
   (grass/init!)
   (check! "version is non-empty" (pos? (count (grass/version))))
   (check! "config path is non-empty" (pos? (count (grass/config-path))))
@@ -22,6 +45,10 @@
   (let [gisdbase "/tmp/jank-grass-test"
         gisrc "/tmp/jank-grass-test-gisrc"]
     (grass/create-session! gisdbase "test" "user1" gisrc 100 0 100 0 4 5)
+    (check! "session replaces stale GISBASE"
+            (not= stale-gisbase (cpp/jank_test_gisbase)))
+    (check! "session GISBASE matches the build installation"
+            (= (cpp/jank_test_grass_base) (cpp/jank_test_gisbase)))
     (check! "session gisdbase" (= gisdbase (grass/current-gisdbase)))
     (check! "session location" (= "test" (grass/current-location)))
     (check! "session mapset" (= "user1" (grass/current-mapset)))
@@ -53,7 +80,15 @@
       (check! "vector feature count" (= 3 (count feats)))
       (check! "vector point coords" (= [[10.0 20.0] [50.0 60.0] [90.0 40.0]]
                                        (mapv (fn [f] (first (:points f))) feats)))
-      (check! "vector cat" (= 7 (:cat (first feats))))))
+      (check! "vector cat" (= 7 (:cat (first feats)))))
+
+    ;; Reopening a session must not resurrect a stale process value either.
+    (cpp/jank_test_set_gisbase stale-gisbase)
+    (grass/open-session! gisdbase "test" "user1" gisrc)
+    (check! "open-session replaces stale GISBASE"
+            (not= stale-gisbase (cpp/jank_test_gisbase)))
+    (check! "open-session GISBASE matches the build installation"
+            (= (cpp/jank_test_grass_base) (cpp/jank_test_gisbase))))
 
   (if (zero? @*failures*)
     (println "ALL TESTS PASSED")
