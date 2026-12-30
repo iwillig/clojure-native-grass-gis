@@ -25,6 +25,10 @@ const char *jank_test_grass_base()
 
 ;; Plain-assertion test suite for the native GRASS bindings.
 ;; Run with: lein run -m grass-jank.test-grass
+;;
+;; Fixed-name writes that deliberately replace earlier runs pass
+;; {:overwrite? true}. Overwrite regression tests use fresh map names so the
+;; default no-overwrite behavior is always exercised on a new destination.
 
 (def ^:dynamic *failures* (atom 0))
 (def stale-gisbase "/tmp/jank-grass-stale")
@@ -36,6 +40,12 @@ const char *jank_test_grass_base()
         (println "FAIL" label))))
 
 (defn abs-diff [a b] (if (< a b) (- b a) (- a b)))
+
+(defn fresh-name [base] (str base "_" (rand-int 1000000000)))
+
+(defn max-err [expected actual]
+  (reduce max (mapv (fn [r1 r2] (apply max (mapv abs-diff r1 r2)))
+                    expected actual)))
 
 (defn capture-exception [f]
   (try
@@ -82,7 +92,7 @@ const char *jank_test_grass_base()
 
     ;; raster write/read roundtrip
     (def rows (mapv (fn [r] (mapv (fn [c] (+ (* 10.0 r) c)) (range 5))) (range 4)))
-    (grass/write-raster! "testrast" rows)
+    (grass/write-raster! "testrast" rows {:overwrite? true})
     (check! "existing raster returns true"
             (= true (grass/raster-exists? "testrast")))
     (check! "missing raster returns false"
@@ -106,8 +116,9 @@ const char *jank_test_grass_base()
                                           [[(identity "bad") 2.0 3.0 4.0 5.0]
                                            [1.0 2.0 3.0 4.0 5.0]
                                            [1.0 2.0 3.0 4.0 5.0]
-                                           [1.0 2.0 3.0 4.0 5.0]]))))
-    (grass/write-raster! "exception_rast" rows)
+                                           [1.0 2.0 3.0 4.0 5.0]]
+                                          {:overwrite? true}))))
+    (grass/write-raster! "exception_rast" rows {:overwrite? true})
     (check! "raster handle reusable after exception"
             (= rows (:data (grass/read-raster "exception_rast"))))
 
@@ -139,11 +150,13 @@ const char *jank_test_grass_base()
               (= -2 (:rc (exception-data error))))
       (check! "longer y vector does not create a map"
               (not (file-exists? path))))
-    (grass/write-points! "testpts_existing" [1.0 2.0] [3.0 4.0] 9)
+    (grass/write-points! "testpts_existing" [1.0 2.0] [3.0 4.0] 9
+                         {:overwrite? true})
     (let [before (grass/read-vector "testpts_existing")
           error (capture-exception
                   #(grass/write-points! "testpts_existing"
-                                        [5.0 6.0 7.0] [8.0] 10))
+                                        [5.0 6.0 7.0] [8.0] 10
+                                        {:overwrite? true}))
           after (grass/read-vector "testpts_existing")]
       (check! "unequal lengths do not replace an existing map"
               (and (not (nil? error)) (= before after))))
@@ -187,7 +200,8 @@ const char *jank_test_grass_base()
     ;; vector write/read roundtrip
     (check! "vector read error status is distinct from EOF"
             (= -1 (cpp/jank_vector_next_line)))
-    (grass/write-points! "testpts" [10.0 50.0 90.0] [20.0 60.0 40.0] 7)
+    (grass/write-points! "testpts" [10.0 50.0 90.0] [20.0 60.0 40.0] 7
+                         {:overwrite? true})
     (check! "existing vector returns true"
             (= true (grass/vector-exists? "testpts")))
     (let [feats (grass/read-vector "testpts")]
@@ -197,6 +211,33 @@ const char *jank_test_grass_base()
       (check! "vector cat" (= 7 (:cat (first feats)))))
     (check! "vector handle closed after EOF" (= -1 (cpp/jank_vector_next_line)))
 
+    ;; Overwrite protection is exercised on independent fresh maps.
+    (let [rname (fresh-name "overwrite_rast")
+          replacement (mapv (fn [r]
+                              (mapv (fn [c] (- 100.0 (+ (* 10.0 r) c))) (range 5)))
+                            (range 4))]
+      (grass/write-raster! rname rows)
+      (check! "raster default overwrite rejected"
+              (throws-exception? (fn [] (grass/write-raster! rname rows))))
+      (check! "raster untouched after rejected overwrite"
+              (< (max-err rows (:data (grass/read-raster rname))) 1e-12))
+      (grass/write-raster! rname replacement {:overwrite? true})
+      (check! "raster explicit overwrite"
+              (< (max-err replacement (:data (grass/read-raster rname))) 1e-12)))
+
+    (let [vname (fresh-name "overwrite_pts")]
+      (grass/write-points! vname [10.0 50.0 90.0] [20.0 60.0 40.0] 7)
+      (check! "vector default overwrite rejected"
+              (throws-exception? (fn [] (grass/write-points! vname [1.0] [2.0] 3))))
+      (check! "vector untouched after rejected overwrite"
+              (= 3 (count (grass/read-vector vname))))
+      (grass/write-points! vname [1.0 2.0] [3.0 4.0] 9 {:overwrite? true})
+      (let [feats (grass/read-vector vname)]
+        (check! "vector explicit overwrite feature count" (= 2 (count feats)))
+        (check! "vector explicit overwrite coords"
+                (= [[1.0 3.0] [2.0 4.0]]
+                   (mapv (fn [f] (first (:points f))) feats)))
+        (check! "vector explicit overwrite cat" (= 9 (:cat (first feats))))))
 
     ;; Reopening a session must not resurrect a stale process value either.
     (cpp/jank_test_set_gisbase stale-gisbase)

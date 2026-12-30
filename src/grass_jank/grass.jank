@@ -408,6 +408,8 @@ int jank_vector_write_points(std::string const &name,
      :ew-res (cpp/jank_raster_head_ew_res)}
     nil))
 
+;; Low-level raster open/close/row access performs no existing-map checks;
+;; prefer write-raster! for creating maps.
 (defn open-raster-new! [name] (cpp/jank_raster_open_new name))
 (defn open-raster-old! [name] (cpp/jank_raster_open_old name))
 (defn close-raster! [fd] (cpp/jank_raster_close fd))
@@ -422,30 +424,43 @@ int jank_vector_write_points(std::string const &name,
 
 (defn write-raster!
   "Write a rectangular matrix matching the active region as a double raster map.
-  Invalid dimensions are rejected before a map is opened."
-  [name rows]
-  (let [region (region-info)
-        expected-rows (:rows region)
-        expected-cols (:cols region)
-        actual-rows (count rows)]
-    (if (not= actual-rows expected-rows)
-      (throw (ex-info (str "raster row count does not match active region: " name)
-                      {:name name :expected-rows expected-rows :actual-rows actual-rows}))
-      (if (not (every? (fn [row] (= expected-cols (count row))) rows))
-        (throw (ex-info (str "raster row width does not match active region: " name)
-                        {:name name :expected-cols expected-cols
-                         :row-widths (mapv count rows)}))
-        (let [fd (open-raster-new! name)]
-          (if (< fd 0)
-            (throw (ex-info (str "cannot create raster map: " name) {:name name :fd fd}))
-            (try
-              (doseq [row rows]
-                (let [rc (put-raster-row! fd row)]
-                  (if (not= rc 0)
-                    (throw (ex-info (str "cannot write raster row: " name)
-                                    {:name name :rc rc})))))
-              name
-              (finally (close-raster! fd)))))))))
+  Invalid dimensions are rejected before a map is opened. Existing maps are
+  protected unless {:overwrite? true} is passed explicitly."
+  ([name rows]
+   (write-raster! name rows {}))
+  ([name rows opts]
+   (let [region (region-info)
+         expected-rows (:rows region)
+         expected-cols (:cols region)
+         actual-rows (count rows)]
+     (cond
+       (not= actual-rows expected-rows)
+       (throw (ex-info (str "raster row count does not match active region: " name)
+                       {:name name :expected-rows expected-rows :actual-rows actual-rows}))
+
+       (not (every? (fn [row] (= expected-cols (count row))) rows))
+       (throw (ex-info (str "raster row width does not match active region: " name)
+                       {:name name :expected-cols expected-cols
+                        :row-widths (mapv count rows)}))
+
+       (and (= 1 (cpp/jank_raster_exists name))
+            (not (:overwrite? opts)))
+       (throw (ex-info (str "raster map already exists: " name
+                            "; pass {:overwrite? true} to overwrite it")
+                       {:name name}))
+
+       :else
+       (let [fd (open-raster-new! name)]
+         (if (< fd 0)
+           (throw (ex-info (str "cannot create raster map: " name) {:name name :fd fd}))
+           (try
+             (doseq [row rows]
+               (let [rc (put-raster-row! fd row)]
+                 (if (not= rc 0)
+                   (throw (ex-info (str "cannot write raster row: " name)
+                                   {:name name :rc rc})))))
+             name
+             (finally (close-raster! fd)))))))))
 
 (defn read-raster
   "Read a whole raster map in its native region. Returns
@@ -474,13 +489,20 @@ int jank_vector_write_points(std::string const &name,
 (defn vector-exists? [name] (not (zero? (cpp/jank_vector_exists name))))
 
 (defn write-points!
-  "Write a new point vector map from x and y coordinate vectors and a category.
-  The coordinate vectors must have equal lengths."
-  [name xs ys cat]
-  (let [rc (cpp/jank_vector_write_points name xs ys cat)]
-    (if (not= rc 0)
-      (throw (ex-info (str "cannot create vector map: " name) {:name name :rc rc}))
-      name)))
+  "Write a point vector map from x and y coordinate vectors and a category.
+  The coordinate vectors must have equal lengths. Existing maps are protected
+  unless {:overwrite? true} is passed explicitly."
+  ([name xs ys cat]
+   (write-points! name xs ys cat {}))
+  ([name xs ys cat opts]
+   (if (and (= 1 (cpp/jank_vector_exists name)) (not (:overwrite? opts)))
+     (throw (ex-info (str "vector map already exists: " name
+                          "; pass {:overwrite? true} to overwrite it")
+                     {:name name}))
+     (let [rc (cpp/jank_vector_write_points name xs ys cat)]
+       (if (not= rc 0)
+         (throw (ex-info (str "cannot create vector map: " name) {:name name :rc rc}))
+         name)))))
 
 (defn read-vector
   "Read all features of a vector map. Returns a vector of

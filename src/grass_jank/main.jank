@@ -20,12 +20,15 @@
   (println "Region:" (pr-str (grass/region-info)))
 
   ;; 3. Build a raster in pure jank and write it through the native API.
+  ;;    The demo reuses fixed map names in a persistent gisdbase, so repeated
+  ;;    runs deliberately replace the previous demo maps with
+  ;;    {:overwrite? true} (the default arity would reject the existing map).
   (def elevation
     (mapv (fn [r]
             (mapv (fn [c] (+ (* 10.0 r) c (/ (+ r c) 100.0)))
                   (range 10)))
           (range 10)))
-  (grass/write-raster! "elevation" elevation)
+  (grass/write-raster! "elevation" elevation {:overwrite? true})
   (println "Raster info:" (pr-str (grass/raster-info "elevation")))
 
   ;; 4. Read it back and analyze it in jank.
@@ -42,7 +45,7 @@
   ;;    as a new raster and verified by reading it again.
   (def mean (/ total (count flat)))
   (def relief (mapv (fn [row] (mapv (fn [x] (- x mean)) row)) data))
-  (grass/write-raster! "relief" relief)
+  (grass/write-raster! "relief" relief {:overwrite? true})
   (def relief-back (:data (grass/read-raster "relief")))
   (def max-err (reduce max (mapv (fn [r1 r2] (apply max (mapv abs-diff r1 r2)))
                                   relief relief-back)))
@@ -53,7 +56,8 @@
   (grass/write-points! "sites"
                        [10.0 50.0 90.0]
                        [20.0 60.0 40.0]
-                       1)
+                       1
+                       {:overwrite? true})
   (def sites (grass/read-vector "sites"))
   (println "vector features:" (count sites))
   (doseq [f sites] (println "  type:" (:type f) "cat:" (:cat f) "points:" (pr-str (:points f))))

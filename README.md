@@ -198,8 +198,8 @@ Raster maps (double precision):
 (grass/read-raster "elevation")   ; {:info {...} :data [[...] ...]} (nulls = NaN)
 (grass/raster-info "elevation")   ; cell header map, or nil
 (grass/raster-exists? "elevation")
-;; low level: open-raster-new! open-raster-old! close-raster!
-;;            put-raster-row! (get-raster-row! fd row)
+;; low level (no existing-map checks): open-raster-new! open-raster-old!
+;;            close-raster! put-raster-row! (get-raster-row! fd row)
 ```
 
 `write-raster!` requires a rectangular matrix whose row and column counts exactly
@@ -218,6 +218,30 @@ Vector maps:
 (grass/read-vector "sites")  ; [{:type 1 :cat 7 :points [[x y] ...]} ...]
 (grass/vector-exists? "sites")
 ```
+
+### Overwrite protection
+
+`write-raster!` and `write-points!` are safe by default: writing to a name
+that already exists throws a catchable `ex-info` exception (with `{:name ...}`
+as the exception data) **before** any native map is created or deleted, and
+the existing map is left untouched. The original arities
+(`[name rows]` and `[name xs ys cat]`) keep this no-overwrite behavior.
+Raster dimensions are validated before the existing-map guard or native open.
+
+Replacing an existing map requires the explicit options arity:
+
+```clojure
+(grass/write-raster! "elevation" rows {:overwrite? true})
+(grass/write-points! "sites" xs ys cat {:overwrite? true})
+```
+
+With `{:overwrite? true}` the native GRASS open calls replace the existing
+destination (GRASS itself warns when a vector map is replaced). Any other
+option value, or no options map, keeps the safe default. The low-level
+`open-raster-new!` / native write wrappers perform no existing-map checks;
+use the high-level write functions to get overwrite protection. Examples and
+fixed-name tests that deliberately replace earlier runs pass
+`{:overwrite? true}`; overwrite regression tests use fresh map names.
 
 Native statuses checked by these functions are propagated as jank exceptions
 instead of being treated as successful EOF or writes. Raster and vector handles
