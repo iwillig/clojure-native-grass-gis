@@ -285,6 +285,8 @@ int jank_vector_write_points(std::string const &name,
                               std::vector<double> const &xs,
                               std::vector<double> const &ys, long cat)
 {
+    if (xs.size() != ys.size())
+        return -2;
     struct Map_info map;
     if (Vect_open_new(&map, name.c_str(), 1) < 0)
         return -1;
@@ -420,7 +422,8 @@ int jank_vector_write_points(std::string const &name,
 (defn vector-exists? [name] (cpp/jank_vector_exists name))
 
 (defn write-points!
-  "Write a new point vector map from x and y coordinate vectors and a category."
+  "Write a new point vector map from x and y coordinate vectors and a category.
+  The coordinate vectors must have equal lengths."
   [name xs ys cat]
   (let [rc (cpp/jank_vector_write_points name xs ys cat)]
     (if (not= rc 0)
