@@ -1,0 +1,544 @@
+(ns grass-jank.grass)
+
+;; Native GRASS GIS bindings for jank.
+;;
+;; GRASS ships C headers without C++ `extern "C"` guards, so every GRASS
+;; include must be wrapped in `extern "C"` or the linker looks for mangled
+;; C++ symbols. jank converts jank strings to `std::string` and jank vectors
+;; of numbers to `std::vector<double>` automatically, so the C++ wrappers
+;; below use those types at the boundary.
+(cpp/raw "
+#include <string>
+#include <vector>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <unistd.h>
+
+#ifndef JANK_GRASS_BASE
+#error \"JANK_GRASS_BASE must be defined by jank-build.bb\"
+#endif
+
+extern \"C\" {
+#include <grass/gis.h>
+#include <grass/raster.h>
+#include <grass/vector.h>
+}
+
+/* ---------- session / project management ---------- */
+
+static void jank_fill_xy_window(struct Cell_head *w, double n, double s,
+                                double e, double west, int rows, int cols)
+{
+    memset(w, 0, sizeof *w);
+    w->proj = PROJECTION_XY;
+    w->zone = 0;
+    w->north = n; w->south = s; w->east = e; w->west = west;
+    w->rows = rows; w->cols = cols;
+    w->ns_res = (n - s) / rows;
+    w->ew_res = (e - west) / cols;
+    w->rows3 = rows; w->cols3 = cols; w->depths = 1;
+    w->ns_res3 = w->ns_res; w->ew_res3 = w->ew_res; w->tb_res = 1;
+    w->top = 1; w->bottom = 0;
+}
+
+/* GRASS's default fatal-error printer stays silent until verbosity is
+ * initialized, which never happens here; install a handler that always
+ * reports to stderr. The process still exits on fatal errors. */
+static int jank_grass_error_routine(const char *msg, int fatal)
+{
+    fprintf(stderr, \"GRASS %s: %s\\n\", fatal ? \"ERROR\" : \"WARNING\", msg);
+    return 0;
+}
+
+void jank_grass_init()
+{
+    G_set_error_routine(jank_grass_error_routine);
+    G__no_gisinit(GIS_H_VERSION);
+}
+
+const char *jank_grass_version()
+{
+    return GRASS_VERSION_STRING;
+}
+
+const char *jank_grass_config_path()
+{
+    return G_config_path();
+}
+
+
+/* Create gisdbase/location/mapset as needed, write a GISRC file, point the
+ * GISRC environment variable at it and activate the session. All native,
+ * no GRASS executable is launched. Returns 0 on success. */
+int jank_grass_create_session(std::string const &gisdbase,
+                              std::string const &location,
+                              std::string const &mapset,
+                              std::string const &gisrc,
+                              double north, double south, double east,
+                              double west, long rows, long cols)
+{
+    G__no_gisinit(GIS_H_VERSION);
+    G_set_gisrc_mode(G_GISRC_MODE_MEMORY);
+    G_mkdir(gisdbase.c_str());
+    G_setenv_nogisrc(\"GISDBASE\", gisdbase.c_str());
+
+    std::string locpath = gisdbase + \"/\" + location;
+    if (access(locpath.c_str(), F_OK) != 0) {
+        struct Cell_head w;
+        jank_fill_xy_window(&w, north, south, east, west, (int)rows, (int)cols);
+        if (G_make_location(location.c_str(), &w, NULL, NULL) != 0)
+            return -1;
+    }
+    std::string mspath = locpath + \"/\" + mapset;
+    if (access(mspath.c_str(), F_OK) != 0) {
+        if (G_make_mapset(gisdbase.c_str(), location.c_str(), mapset.c_str()) != 0)
+            return -2;
+    }
+
+    FILE *f = fopen(gisrc.c_str(), \"w\");
+    if (!f)
+        return -3;
+    fprintf(f, \"GISDBASE: %s\\nLOCATION_NAME: %s\\nMAPSET: %s\\n\",
+            gisdbase.c_str(), location.c_str(), mapset.c_str());
+    fclose(f);
+    setenv(\"GISRC\", gisrc.c_str(), 1);
+    setenv(\"GISBASE\", JANK_GRASS_BASE, 1);
+    G_set_gisrc_mode(G_GISRC_MODE_FILE);
+    G__read_gisrc_env();
+    G_init_all();
+    return 0;
+}
+
+/* Activate an existing gisdbase/location/mapset session. Returns 0 on success. */
+int jank_grass_open_session(std::string const &gisdbase,
+                            std::string const &location,
+                            std::string const &mapset,
+                            std::string const &gisrc)
+{
+    G__no_gisinit(GIS_H_VERSION);
+    FILE *f = fopen(gisrc.c_str(), \"w\");
+    if (!f)
+        return -1;
+    fprintf(f, \"GISDBASE: %s\\nLOCATION_NAME: %s\\nMAPSET: %s\\n\",
+            gisdbase.c_str(), location.c_str(), mapset.c_str());
+    fclose(f);
+    setenv(\"GISRC\", gisrc.c_str(), 1);
+    setenv(\"GISBASE\", JANK_GRASS_BASE, 1);
+    G_set_gisrc_mode(G_GISRC_MODE_FILE);
+    G__read_gisrc_env();
+    G_init_all();
+    return 0;
+}
+
+std::string jank_gisdbase()
+{
+    const char *v = G_getenv_nofatal(\"GISDBASE\");
+    return v ? std::string(v) : std::string(\"\");
+}
+
+std::string jank_location_name()
+{
+    const char *v = G_getenv_nofatal(\"LOCATION_NAME\");
+    return v ? std::string(v) : std::string(\"\");
+}
+
+std::string jank_mapset_name()
+{
+    const char *v = G_getenv_nofatal(\"MAPSET\");
+    return v ? std::string(v) : std::string(\"\");
+}
+
+
+/* ---------- region (computational window) ---------- */
+
+int jank_set_region(double north, double south, double east, double west,
+                     long rows, long cols)
+{
+    struct Cell_head w;
+    jank_fill_xy_window(&w, north, south, east, west, (int)rows, (int)cols);
+    Rast_set_window(&w);
+    return 0;
+}
+
+static struct Cell_head jank_region_head()
+{
+    struct Cell_head w;
+    Rast_get_window(&w);
+    return w;
+}
+
+long jank_region_rows()  { return jank_region_head().rows; }
+long jank_region_cols()  { return jank_region_head().cols; }
+double jank_region_north() { return jank_region_head().north; }
+double jank_region_south() { return jank_region_head().south; }
+double jank_region_east()  { return jank_region_head().east; }
+double jank_region_west()  { return jank_region_head().west; }
+double jank_region_ns_res() { return jank_region_head().ns_res; }
+double jank_region_ew_res() { return jank_region_head().ew_res; }
+
+/* ---------- raster maps ---------- */
+
+static struct Cell_head g_rhead;
+
+int jank_raster_exists(std::string const &name)
+{
+    return G_find_raster2(name.c_str(), \"\") != NULL;
+}
+
+int jank_raster_load_head(std::string const &name)
+{
+    const char *m = G_find_raster2(name.c_str(), \"\");
+    if (!m)
+        return -1;
+    Rast_get_cellhd(name.c_str(), m, &g_rhead);
+    return 0;
+}
+
+long jank_raster_head_rows()  { return g_rhead.rows; }
+long jank_raster_head_cols()  { return g_rhead.cols; }
+double jank_raster_head_north() { return g_rhead.north; }
+double jank_raster_head_south() { return g_rhead.south; }
+double jank_raster_head_east()  { return g_rhead.east; }
+double jank_raster_head_west()  { return g_rhead.west; }
+double jank_raster_head_ns_res() { return g_rhead.ns_res; }
+double jank_raster_head_ew_res() { return g_rhead.ew_res; }
+
+int jank_raster_open_new(std::string const &name)
+{
+    return Rast_open_new(name.c_str(), DCELL_TYPE);
+}
+
+int jank_raster_open_old(std::string const &name)
+{
+    return Rast_open_old(name.c_str(), \"\");
+}
+
+void jank_raster_close(long fd)
+{
+    Rast_close((int)fd);
+}
+
+int jank_raster_put_row(long fd, std::vector<double> const &row)
+{
+    if (row.size() != (size_t)Rast_window_cols())
+        return -1;
+    Rast_put_d_row((int)fd, row.data());
+    return 0;
+}
+
+/* Read one active-region row as double values. Null cells come back as NaN. */
+std::vector<double> jank_raster_get_row(long fd, long row)
+{
+    std::vector<double> v((size_t)Rast_window_cols());
+    Rast_get_d_row((int)fd, v.data(), (int)row);
+    return v;
+}
+
+/* ---------- vector maps ---------- */
+
+static struct Map_info g_vmap;
+static struct line_pnts *g_vpnts = NULL;
+static struct line_cats *g_vcats = NULL;
+static int g_vopen = 0;
+
+int jank_vector_exists(std::string const &name)
+{
+    return G_find_vector2(name.c_str(), \"\") != NULL;
+}
+
+int jank_vector_is_3d(std::string const &name)
+{
+    struct Map_info map;
+    if (Vect_open_old(&map, name.c_str(), \"\") < 0)
+        return -1;
+    int result = Vect_is_3d(&map);
+    Vect_close(&map);
+    return result;
+}
+
+int jank_vector_open(std::string const &name)
+{
+    if (g_vopen)
+        return -2;
+    if (Vect_open_old(&g_vmap, name.c_str(), \"\") < 0)
+        return -1;
+    g_vpnts = Vect_new_line_struct();
+    g_vcats = Vect_new_cats_struct();
+    g_vopen = 1;
+    return 0;
+}
+
+/* Returns the geometry type (> 0), -2 at end of map, or -1 on error. */
+int jank_vector_next_line()
+{
+    if (!g_vopen)
+        return -1;
+    return Vect_read_next_line(&g_vmap, g_vpnts, g_vcats);
+}
+
+long jank_vector_n_points() { return g_vpnts->n_points; }
+double jank_vector_point_x(long i) { return g_vpnts->x[i]; }
+double jank_vector_point_y(long i) { return g_vpnts->y[i]; }
+long jank_vector_n_cats() { return g_vcats->n_cats; }
+long jank_vector_cat(long i) { return g_vcats->cat[i]; }
+
+int jank_vector_close()
+{
+    int rc = 0;
+    if (g_vopen) {
+        rc = Vect_close(&g_vmap);
+        Vect_destroy_line_struct(g_vpnts);
+        Vect_destroy_cats_struct(g_vcats);
+        g_vpnts = NULL;
+        g_vcats = NULL;
+        g_vopen = 0;
+    }
+    return rc;
+}
+
+/* Write a new 2D point vector map. xs/ys must have the same length.
+ * Errors: -1 open, -2 input validation, -3 category, -4 append, -5 write,
+ * -6 close. */
+int jank_vector_write_points(std::string const &name,
+                              std::vector<double> const &xs,
+                              std::vector<double> const &ys, long cat)
+{
+    int rc = 0;
+    if (xs.size() != ys.size())
+        return -2;
+    struct Map_info map;
+    if (Vect_open_new(&map, name.c_str(), 0) < 0)
+        return -1;
+    struct line_pnts *pnts = Vect_new_line_struct();
+    struct line_cats *cats = Vect_new_cats_struct();
+    if (Vect_cat_set(cats, 1, (int)cat) <= 0)
+        rc = -3;
+    for (size_t i = 0; rc == 0 && i < xs.size(); i++) {
+        Vect_reset_line(pnts);
+        if (Vect_append_point(pnts, xs[i], ys[i], 0.0) < 0) {
+            rc = -4;
+            break;
+        }
+        if (Vect_write_line(&map, GV_POINT, pnts, cats) < 0) {
+            rc = -5;
+            break;
+        }
+    }
+    Vect_destroy_line_struct(pnts);
+    Vect_destroy_cats_struct(cats);
+    if (Vect_close(&map) != 0 && rc == 0)
+        rc = -6;
+    return rc;
+}
+")
+
+;; ---------- jank API: basic library info ----------
+
+(defn init!
+  "Initialize the GRASS library without a session (no mapset required)."
+  []
+  (cpp/jank_grass_init))
+
+(defn version
+  "Return the GRASS version compiled into the headers."
+  []
+  (cpp/jank_grass_version))
+
+(defn config-path
+  "Return the GRASS configuration path."
+  []
+  (cpp/jank_grass_config_path))
+
+;; ---------- jank API: sessions (gisdbase / location / mapset) ----------
+
+(defn current-gisdbase [] (cpp/jank_gisdbase))
+(defn current-location [] (cpp/jank_location_name))
+(defn current-mapset [] (cpp/jank_mapset_name))
+
+(defn create-session!
+  "Create (if needed) and activate a GRASS session natively: gisdbase,
+  location and mapset directories, a GISRC file, and the in-process GRASS
+  environment. The location is created as XY with the given extent and
+  rows/cols. No GRASS executable or subprocess is involved."
+  [gisdbase location-name mapset-name gisrc north south east west rows cols]
+  (let [rc (cpp/jank_grass_create_session gisdbase location-name mapset-name gisrc
+                                         north south east west rows cols)]
+    (if (not= rc 0)
+      (throw (ex-info (str "create-session! failed with code " rc) {:rc rc}))
+      {:gisdbase (current-gisdbase) :location (current-location) :mapset (current-mapset)})))
+
+(defn open-session!
+  "Activate an existing GRASS session (gisdbase/location/mapset) natively."
+  [gisdbase location-name mapset-name gisrc]
+  (let [rc (cpp/jank_grass_open_session gisdbase location-name mapset-name gisrc)]
+    (if (not= rc 0)
+      (throw (ex-info (str "open-session! failed with code " rc) {:rc rc}))
+      {:gisdbase (current-gisdbase) :location (current-location) :mapset (current-mapset)})))
+
+;; ---------- jank API: region ----------
+
+(defn set-region!
+  "Set the computational region (XY) to north/south/east/west with rows x cols."
+  [north south east west rows cols]
+  (cpp/jank_set_region north south east west rows cols))
+
+(defn region-info
+  "Return the current computational region as a map."
+  []
+  {:rows (cpp/jank_region_rows)
+   :cols (cpp/jank_region_cols)
+   :north (cpp/jank_region_north)
+   :south (cpp/jank_region_south)
+   :east (cpp/jank_region_east)
+   :west (cpp/jank_region_west)
+   :ns-res (cpp/jank_region_ns_res)
+   :ew-res (cpp/jank_region_ew_res)})
+
+(defn- set-region-from-info! [info]
+  (set-region! (:north info) (:south info) (:east info) (:west info)
+               (:rows info) (:cols info)))
+
+;; ---------- jank API: raster maps ----------
+
+(defn raster-exists? [name] (not (zero? (cpp/jank_raster_exists name))))
+
+(defn raster-info
+  "Return the cell header of a raster map as a map, or nil if it does not exist."
+  [name]
+  (if (= (cpp/jank_raster_load_head name) 0)
+    {:name name
+     :rows (cpp/jank_raster_head_rows)
+     :cols (cpp/jank_raster_head_cols)
+     :north (cpp/jank_raster_head_north)
+     :south (cpp/jank_raster_head_south)
+     :east (cpp/jank_raster_head_east)
+     :west (cpp/jank_raster_head_west)
+     :ns-res (cpp/jank_raster_head_ns_res)
+     :ew-res (cpp/jank_raster_head_ew_res)}
+    nil))
+
+;; Low-level raster open/close/row access performs no existing-map checks;
+;; prefer write-raster! for creating maps.
+(defn open-raster-new! [name] (cpp/jank_raster_open_new name))
+(defn open-raster-old! [name] (cpp/jank_raster_open_old name))
+(defn close-raster! [fd] (cpp/jank_raster_close fd))
+(defn put-raster-row! [fd row] (cpp/jank_raster_put_row fd row))
+
+(defn get-raster-row!
+  "Read one row using the active region's dimensions."
+  [fd row]
+  (if (or (< row 0) (>= row (:rows (region-info))))
+    (throw (ex-info (str "raster row out of range: " row) {:row row}))
+    (cpp/jank_raster_get_row fd row)))
+
+(defn write-raster!
+  "Write a rectangular matrix matching the active region as a double raster map.
+  Invalid dimensions are rejected before a map is opened. Existing maps are
+  protected unless {:overwrite? true} is passed explicitly."
+  ([name rows]
+   (write-raster! name rows {}))
+  ([name rows opts]
+   (let [region (region-info)
+         expected-rows (:rows region)
+         expected-cols (:cols region)
+         actual-rows (count rows)]
+     (cond
+       (not= actual-rows expected-rows)
+       (throw (ex-info (str "raster row count does not match active region: " name)
+                       {:name name :expected-rows expected-rows :actual-rows actual-rows}))
+
+       (not (every? (fn [row] (= expected-cols (count row))) rows))
+       (throw (ex-info (str "raster row width does not match active region: " name)
+                       {:name name :expected-cols expected-cols
+                        :row-widths (mapv count rows)}))
+
+       (and (= 1 (cpp/jank_raster_exists name))
+            (not (:overwrite? opts)))
+       (throw (ex-info (str "raster map already exists: " name
+                            "; pass {:overwrite? true} to overwrite it")
+                       {:name name}))
+
+       :else
+       (let [fd (open-raster-new! name)]
+         (if (< fd 0)
+           (throw (ex-info (str "cannot create raster map: " name) {:name name :fd fd}))
+           (try
+             (doseq [row rows]
+               (let [rc (put-raster-row! fd row)]
+                 (if (not= rc 0)
+                   (throw (ex-info (str "cannot write raster row: " name)
+                                   {:name name :rc rc})))))
+             name
+             (finally (close-raster! fd)))))))))
+
+(defn read-raster
+  "Read a whole raster map in its native region. Returns
+  {:info {...} :data [[row...] ...]} and restores the caller's active region.
+  Null cells are returned as NaN."
+  [name]
+  (let [info (raster-info name)]
+    (if (nil? info)
+      (throw (ex-info (str "raster map not found: " name) {:name name}))
+      (let [previous-region (region-info)]
+        (try
+          (set-region-from-info! info)
+          (let [fd (open-raster-old! name)]
+            (if (< fd 0)
+              (throw (ex-info (str "cannot open raster map: " name)
+                              {:name name :fd fd}))
+              (try
+                (let [data (mapv (fn [row] (get-raster-row! fd row))
+                                 (range (:rows info)))]
+                  {:info info :data data})
+                (finally (close-raster! fd)))))
+          (finally (set-region-from-info! previous-region)))))))
+
+;; ---------- jank API: vector maps ----------
+
+(defn vector-exists? [name] (not (zero? (cpp/jank_vector_exists name))))
+
+(defn write-points!
+  "Write a 2D point vector map from x and y coordinate vectors and a category.
+  Z values are not accepted or written. The coordinate vectors must have equal
+  lengths. Existing maps are protected unless {:overwrite? true} is passed."
+  ([name xs ys cat]
+   (write-points! name xs ys cat {}))
+  ([name xs ys cat opts]
+   (if (and (= 1 (cpp/jank_vector_exists name)) (not (:overwrite? opts)))
+     (throw (ex-info (str "vector map already exists: " name
+                          "; pass {:overwrite? true} to overwrite it")
+                     {:name name}))
+     (let [rc (cpp/jank_vector_write_points name xs ys cat)]
+       (if (not= rc 0)
+         (throw (ex-info (str "cannot create vector map: " name) {:name name :rc rc}))
+         name)))))
+
+(defn read-vector
+  "Read all features of a vector map. Returns a vector of
+  {:type t :cat c :points [[x y] ...]} maps. Read errors raise an exception."
+  [name]
+  (if (not (vector-exists? name))
+    (throw (ex-info (str "vector map not found: " name) {:name name}))
+    (do
+      (let [rc (cpp/jank_vector_open name)]
+        (if (not= rc 0)
+          (throw (ex-info (str "cannot open vector map: " name) {:name name :rc rc}))))
+      (try
+        (loop [acc []]
+          (let [t (cpp/jank_vector_next_line)]
+            (cond
+              (> t 0)
+              (let [n (cpp/jank_vector_n_points)
+                    pts (mapv (fn [i] [(cpp/jank_vector_point_x i)
+                                       (cpp/jank_vector_point_y i)])
+                              (range n))
+                    nc (cpp/jank_vector_n_cats)
+                    cat (if (> nc 0) (cpp/jank_vector_cat 0) nil)]
+                (recur (conj acc {:type t :cat cat :points pts})))
+
+              (= t -2) acc
+
+              :else (throw (ex-info (str "cannot read vector map: " name)
+                                    {:name name :rc t})))))
+        (finally (cpp/jank_vector_close))))))

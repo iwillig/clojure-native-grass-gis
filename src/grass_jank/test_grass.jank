@@ -1,0 +1,326 @@
+(ns grass-jank.test-grass
+  (:require [grass-jank.grass :as grass]
+            [grass-jank.example :as example]
+            [jank.shell :as shell]))
+
+(cpp/raw "
+#include <cstdlib>
+#include <string>
+
+void jank_test_set_gisbase(std::string const &value)
+{
+    setenv(\"GISBASE\", value.c_str(), 1);
+}
+
+std::string jank_test_gisbase()
+{
+    const char *value = getenv(\"GISBASE\");
+    return value ? std::string(value) : std::string(\"\");
+}
+
+const char *jank_test_grass_base()
+{
+    return JANK_GRASS_BASE;
+}
+")
+
+;; Plain-assertion test suite for the native GRASS bindings.
+;; Run with: lein run -m grass-jank.test-grass
+;;
+;; Fixed-name writes that deliberately replace earlier runs pass
+;; {:overwrite? true}. Overwrite regression tests use fresh map names so the
+;; default no-overwrite behavior is always exercised on a new destination.
+
+(def ^:dynamic *failures* (atom 0))
+(def stale-gisbase "/tmp/jank-grass-stale")
+
+(defn check! [label ok]
+  (if ok
+    (println "PASS" label)
+    (do (swap! *failures* inc)
+        (println "FAIL" label))))
+
+(defn abs-diff [a b] (if (< a b) (- b a) (- a b)))
+
+(defn fresh-name [base] (str base "_" (rand-int 1000000000)))
+
+(defn max-err [expected actual]
+  (reduce max (mapv (fn [r1 r2] (apply max (mapv abs-diff r1 r2)))
+                    expected actual)))
+
+(defn capture-exception [f]
+  (try
+    (f)
+    nil
+    (catch cpp/jank.runtime.object_ref e
+      {:message (ex-message e) :data (ex-data e)})))
+
+(defn exception-data [e]
+  (if (nil? e) nil (:data e)))
+
+(defn file-exists? [path]
+  (zero? (:exit (shell/sh "test" "-e" path))))
+
+(defn throws-exception? [f]
+  (try
+    (f)
+    false
+    (catch :default _ true)))
+
+(defn -main [& args]
+  (let [info {:rows 2 :cols 2
+              :north 40.0 :south 0.0 :east 50.0 :west 0.0
+              :ns-res 20.0 :ew-res 25.0}
+        data [[1.0 2.0]
+              [3.0 4.0]]]
+    (check! "raster-at valid cell centers retain their values"
+            (= [1.0 2.0 3.0 4.0]
+               [(example/raster-at data info 12.5 30.0)
+                (example/raster-at data info 37.5 30.0)
+                (example/raster-at data info 12.5 10.0)
+                (example/raster-at data info 37.5 10.0)]))
+    (check! "raster-at includes the west edge"
+            (= 1.0 (example/raster-at data info 0.0 30.0)))
+    (check! "raster-at includes the north edge"
+            (= 1.0 (example/raster-at data info 12.5 40.0)))
+    (check! "raster-at includes cells just inside the east edge"
+            (= 2.0 (example/raster-at data info 49.5 30.0)))
+    (check! "raster-at includes cells just inside the south edge"
+            (= 3.0 (example/raster-at data info 12.5 0.5)))
+    (check! "raster-at rejects a fractional coordinate just outside west"
+            (nil? (example/raster-at data info -0.5 30.0)))
+    (check! "raster-at rejects a fractional coordinate just outside north"
+            (nil? (example/raster-at data info 12.5 40.5)))
+    (check! "raster-at excludes the east edge"
+            (nil? (example/raster-at data info 50.0 30.0)))
+    (check! "raster-at rejects a fractional coordinate just outside east"
+            (nil? (example/raster-at data info 50.5 30.0)))
+    (check! "raster-at excludes the south edge"
+            (nil? (example/raster-at data info 12.5 0.0)))
+    (check! "raster-at rejects a fractional coordinate just outside south"
+            (nil? (example/raster-at data info 12.5 -0.5))))
+
+  ;; Centered derivative magnitudes are 12/4 = 3 and 16/4 = 4.
+  (let [info {:rows 3 :cols 3 :ew-res 2.0 :ns-res 2.0}
+        data [[0.0 0.0 0.0]
+              [0.0 0.0 12.0]
+              [0.0 16.0 0.0]]
+        slope (example/slope-raster data info)]
+    (check! "slope interior Euclidean known answer"
+            (< (abs-diff (nth (nth slope 1) 1) 5.0) 1e-12)))
+
+  ;; z = 3x + 4y on 2x2 cells has gradient magnitude 5 at every corner.
+  (let [info {:rows 2 :cols 2 :ew-res 2.0 :ns-res 2.0}
+        data [[15.0 21.0]
+              [7.0 13.0]]
+        slope (example/slope-raster data info)]
+    (check! "slope northwest one-sided boundary known answer"
+            (< (abs-diff (nth (nth slope 0) 0) 5.0) 1e-12))
+    (check! "slope northeast one-sided boundary known answer"
+            (< (abs-diff (nth (nth slope 0) 1) 5.0) 1e-12))
+    (check! "slope southwest one-sided boundary known answer"
+            (< (abs-diff (nth (nth slope 1) 0) 5.0) 1e-12))
+    (check! "slope southeast one-sided boundary known answer"
+            (< (abs-diff (nth (nth slope 1) 1) 5.0) 1e-12)))
+
+  ;; The same 3-4-5 gradient on non-square 2x5 cells must remain 5.
+  (let [info {:rows 3 :cols 3 :ew-res 2.0 :ns-res 5.0}
+        data [[53.0 59.0 65.0]
+              [33.0 39.0 45.0]
+              [13.0 19.0 25.0]]
+        slope (example/slope-raster data info)]
+    (check! "slope non-square cells use separate ew/ns resolutions"
+            (< (abs-diff (nth (nth slope 1) 1) 5.0) 1e-12)))
+
+  (cpp/jank_test_set_gisbase stale-gisbase)
+  (grass/init!)
+  (check! "version is non-empty" (pos? (count (grass/version))))
+  (check! "config path is non-empty" (pos? (count (grass/config-path))))
+
+  (let [gisdbase "/tmp/jank-grass-test"
+        gisrc "/tmp/jank-grass-test-gisrc"]
+    (grass/create-session! gisdbase "test" "user1" gisrc 100 0 100 0 4 5)
+    (check! "session replaces stale GISBASE"
+            (not= stale-gisbase (cpp/jank_test_gisbase)))
+    (check! "session GISBASE matches the build installation"
+            (= (cpp/jank_test_grass_base) (cpp/jank_test_gisbase)))
+    (check! "session gisdbase" (= gisdbase (grass/current-gisdbase)))
+    (check! "session location" (= "test" (grass/current-location)))
+    (check! "session mapset" (= "user1" (grass/current-mapset)))
+
+    (grass/set-region! 100 60 100 50 4 5)
+    (let [r (grass/region-info)]
+      (check! "region rows" (= 4 (:rows r)))
+      (check! "region cols" (= 5 (:cols r)))
+      (check! "region north" (= 100.0 (:north r)))
+      (check! "region ew-res" (= 10.0 (:ew-res r))))
+
+    ;; raster write/read roundtrip
+    (def rows (mapv (fn [r] (mapv (fn [c] (+ (* 10.0 r) c)) (range 5))) (range 4)))
+    (grass/write-raster! "testrast" rows {:overwrite? true})
+    (check! "existing raster returns true"
+            (= true (grass/raster-exists? "testrast")))
+    (check! "missing raster returns false"
+            (= false (grass/raster-exists? "missing_rast")))
+    (check! "missing raster conditional takes the missing branch"
+            (= :missing (if (grass/raster-exists? "missing_rast") :exists :missing)))
+    (check! "missing raster predicate works with not"
+            (not (grass/raster-exists? "missing_rast")))
+    (let [info (grass/raster-info "testrast")]
+      (check! "raster rows" (= 4 (:rows info)))
+      (check! "raster cols" (= 5 (:cols info)))
+      (check! "raster north" (= 100.0 (:north info))))
+    (let [back (:data (grass/read-raster "testrast"))
+          err (reduce max (mapv (fn [r1 r2] (apply max (mapv abs-diff r1 r2)))
+                                rows back))]
+      (check! "raster roundtrip" (< err 1e-12)))
+
+    (check! "raster write exception is catchable"
+            (throws-exception?
+              (fn [] (grass/write-raster! "exception_rast"
+                                          [[(identity "bad") 2.0 3.0 4.0 5.0]
+                                           [1.0 2.0 3.0 4.0 5.0]
+                                           [1.0 2.0 3.0 4.0 5.0]
+                                           [1.0 2.0 3.0 4.0 5.0]]
+                                          {:overwrite? true}))))
+    (grass/write-raster! "exception_rast" rows {:overwrite? true})
+    (check! "raster handle reusable after exception"
+            (= rows (:data (grass/read-raster "exception_rast"))))
+
+    (check! "missing vector returns false"
+            (= false (grass/vector-exists? "missing_vector")))
+    (check! "missing vector conditional takes the missing branch"
+            (= :missing (if (grass/vector-exists? "missing_vector") :exists :missing)))
+    (check! "missing vector predicate works with not"
+            (not (grass/vector-exists? "missing_vector")))
+
+    ;; mismatched point coordinate lengths are rejected before map creation
+    (let [name "testpts_short_y"
+          path (str gisdbase "/test/user1/vector/" name)
+          error (capture-exception
+                  #(grass/write-points! "testpts_short_y" [1.0 2.0 3.0] [10.0] 7))]
+      (check! "shorter y vector raises a catchable exception"
+              (not (nil? error)))
+      (check! "shorter y vector reports the native length error"
+              (= -2 (:rc (exception-data error))))
+      (check! "shorter y vector does not create a map"
+              (not (file-exists? path))))
+    (let [name "testpts_long_y"
+          path (str gisdbase "/test/user1/vector/" name)
+          error (capture-exception
+                  #(grass/write-points! "testpts_long_y" [1.0] [10.0 20.0] 7))]
+      (check! "longer y vector raises a catchable exception"
+              (not (nil? error)))
+      (check! "longer y vector reports the native length error"
+              (= -2 (:rc (exception-data error))))
+      (check! "longer y vector does not create a map"
+              (not (file-exists? path))))
+    (grass/write-points! "testpts_existing" [1.0 2.0] [3.0 4.0] 9
+                         {:overwrite? true})
+    (let [before (grass/read-vector "testpts_existing")
+          error (capture-exception
+                  #(grass/write-points! "testpts_existing"
+                                        [5.0 6.0 7.0] [8.0] 10
+                                        {:overwrite? true}))
+          after (grass/read-vector "testpts_existing")]
+      (check! "unequal lengths do not replace an existing map"
+              (and (not (nil? error)) (= before after))))
+
+    ;; Invalid matrices are rejected before a native map is opened.
+    (doseq [[label candidate]
+            [["short_rows" [[1.0] [2.0] [3.0] [4.0]]]
+             ["long_rows" [[1.0 2.0 3.0 4.0 5.0 6.0]
+                           [1.0 2.0 3.0 4.0 5.0 6.0]
+                           [1.0 2.0 3.0 4.0 5.0 6.0]
+                           [1.0 2.0 3.0 4.0 5.0 6.0]]]
+             ["ragged_rows" [[1.0 2.0 3.0 4.0 5.0]
+                             [1.0 2.0 3.0 4.0]
+                             [1.0 2.0 3.0 4.0 5.0]
+                             [1.0 2.0 3.0 4.0 5.0]]]
+             ["wrong_row_count" [[1.0 2.0 3.0 4.0 5.0]
+                                 [1.0 2.0 3.0 4.0 5.0]
+                                 [1.0 2.0 3.0 4.0 5.0]]]]]
+      (let [name (str "invalid_" label)]
+        (check! (str label " rejected")
+                (throws-exception? (fn [] (grass/write-raster! name candidate))))
+        (check! (str label " did not create a map")
+                (nil? (grass/raster-info name)))))
+
+    ;; Reading always uses the map's native region and restores the caller's region.
+    (let [expected (:data (grass/read-raster "testrast"))]
+      (grass/set-region! 100 60 100 50 8 10)
+      (let [actual (:data (grass/read-raster "testrast"))
+            restored (grass/region-info)]
+        (check! "raster read with larger active region" (= expected actual))
+        (check! "larger active region restored"
+                (and (= 8 (:rows restored)) (= 10 (:cols restored)))))
+      (grass/set-region! 100 60 100 50 2 3)
+      (let [actual (:data (grass/read-raster "testrast"))
+            restored (grass/region-info)]
+        (check! "raster read with smaller active region" (= expected actual))
+        (check! "smaller active region restored"
+                (and (= 2 (:rows restored)) (= 3 (:cols restored)))))
+      (grass/set-region! 100 60 100 50 4 5))
+
+    ;; vector write/read roundtrip
+    (check! "vector read error status is distinct from EOF"
+            (= -1 (cpp/jank_vector_next_line)))
+    (grass/write-points! "testpts" [10.0 50.0 90.0] [20.0 60.0 40.0] 7
+                         {:overwrite? true})
+    (check! "existing vector returns true"
+            (= true (grass/vector-exists? "testpts")))
+    (check! "vector map metadata reports 2D"
+            (= 0 (cpp/jank_vector_is_3d "testpts")))
+    (let [feats (grass/read-vector "testpts")]
+      (check! "vector feature count" (= 3 (count feats)))
+      (check! "vector point coords" (= [[10.0 20.0] [50.0 60.0] [90.0 40.0]]
+                                       (mapv (fn [f] (first (:points f))) feats)))
+      (check! "vector cat" (= 7 (:cat (first feats)))))
+    (check! "vector handle closed after EOF" (= -1 (cpp/jank_vector_next_line)))
+
+    ;; Overwrite protection is exercised on independent fresh maps.
+    (let [rname (fresh-name "overwrite_rast")
+          replacement (mapv (fn [r]
+                              (mapv (fn [c] (- 100.0 (+ (* 10.0 r) c))) (range 5)))
+                            (range 4))]
+      (grass/write-raster! rname rows)
+      (check! "raster default overwrite rejected"
+              (throws-exception? (fn [] (grass/write-raster! rname rows))))
+      (check! "raster untouched after rejected overwrite"
+              (< (max-err rows (:data (grass/read-raster rname))) 1e-12))
+      (grass/write-raster! rname replacement {:overwrite? true})
+      (check! "raster explicit overwrite"
+              (< (max-err replacement (:data (grass/read-raster rname))) 1e-12)))
+
+    (let [vname (fresh-name "overwrite_pts")]
+      (grass/write-points! vname [10.0 50.0 90.0] [20.0 60.0 40.0] 7)
+      (check! "vector default overwrite rejected"
+              (throws-exception? (fn [] (grass/write-points! vname [1.0] [2.0] 3))))
+      (check! "vector untouched after rejected overwrite"
+              (= 3 (count (grass/read-vector vname))))
+      (grass/write-points! vname [1.0 2.0] [3.0 4.0] 9 {:overwrite? true})
+      (let [feats (grass/read-vector vname)]
+        (check! "vector explicit overwrite feature count" (= 2 (count feats)))
+        (check! "vector explicit overwrite coords"
+                (= [[1.0 3.0] [2.0 4.0]]
+                   (mapv (fn [f] (first (:points f))) feats)))
+        (check! "vector explicit overwrite cat" (= 9 (:cat (first feats))))))
+
+    ;; Reopening a session must not resurrect a stale process value either.
+    (cpp/jank_test_set_gisbase stale-gisbase)
+    (grass/open-session! gisdbase "test" "user1" gisrc)
+    (check! "open-session replaces stale GISBASE"
+            (not= stale-gisbase (cpp/jank_test_gisbase)))
+    (check! "open-session GISBASE matches the build installation"
+            (= (cpp/jank_test_grass_base) (cpp/jank_test_gisbase))))
+
+  (let [error (capture-exception #(grass/read-vector "missing_vector"))]
+    (check! "read-vector uses the not-found path for a missing map"
+            (and (not (nil? error))
+                 (= "vector map not found: missing_vector" (:message error))
+                 (= {:name "missing_vector"} (:data error)))))
+
+  (if (zero? @*failures*)
+    (println "ALL TESTS PASSED")
+    (do (println @*failures* "TEST(S) FAILED")
+        (throw (ex-info "tests failed" {:failures @*failures*})))))
