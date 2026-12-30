@@ -1,5 +1,6 @@
 (ns grass-jank.test-grass
-  (:require [grass-jank.grass :as grass]))
+  (:require [grass-jank.grass :as grass]
+            [jank.shell :as shell]))
 
 (cpp/raw "
 #include <cstdlib>
@@ -35,6 +36,19 @@ const char *jank_test_grass_base()
         (println "FAIL" label))))
 
 (defn abs-diff [a b] (if (< a b) (- b a) (- a b)))
+
+(defn capture-exception [f]
+  (try
+    (f)
+    nil
+    (catch cpp/jank.runtime.object_ref e
+      e)))
+
+(defn exception-data [e]
+  (if (nil? e) nil (ex-data e)))
+
+(defn file-exists? [path]
+  (zero? (:exit (shell/sh "test" "-e" path))))
 
 (defn throws-exception? [f]
   (try
@@ -78,6 +92,36 @@ const char *jank_test_grass_base()
           err (reduce max (mapv (fn [r1 r2] (apply max (mapv abs-diff r1 r2)))
                                 rows back))]
       (check! "raster roundtrip" (< err 1e-12)))
+
+    ;; mismatched point coordinate lengths are rejected before map creation
+    (let [name "testpts_short_y"
+          path (str gisdbase "/test/user1/vector/" name)
+          error (capture-exception
+                  #(grass/write-points! "testpts_short_y" [1.0 2.0 3.0] [10.0] 7))]
+      (check! "shorter y vector raises a catchable exception"
+              (not (nil? error)))
+      (check! "shorter y vector reports the native length error"
+              (= -2 (:rc (exception-data error))))
+      (check! "shorter y vector does not create a map"
+              (not (file-exists? path))))
+    (let [name "testpts_long_y"
+          path (str gisdbase "/test/user1/vector/" name)
+          error (capture-exception
+                  #(grass/write-points! "testpts_long_y" [1.0] [10.0 20.0] 7))]
+      (check! "longer y vector raises a catchable exception"
+              (not (nil? error)))
+      (check! "longer y vector reports the native length error"
+              (= -2 (:rc (exception-data error))))
+      (check! "longer y vector does not create a map"
+              (not (file-exists? path))))
+    (grass/write-points! "testpts_existing" [1.0 2.0] [3.0 4.0] 9)
+    (let [before (grass/read-vector "testpts_existing")
+          error (capture-exception
+                  #(grass/write-points! "testpts_existing"
+                                        [5.0 6.0 7.0] [8.0] 10))
+          after (grass/read-vector "testpts_existing")]
+      (check! "unequal lengths do not replace an existing map"
+              (and (not (nil? error)) (= before after))))
 
     ;; Invalid matrices are rejected before a native map is opened.
     (doseq [[label candidate]
