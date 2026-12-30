@@ -378,7 +378,7 @@ int jank_vector_write_points(std::string const &name,
 
 ;; ---------- jank API: raster maps ----------
 
-(defn raster-exists? [name] (cpp/jank_raster_exists name))
+(defn raster-exists? [name] (not (zero? (cpp/jank_raster_exists name))))
 
 (defn raster-info
   "Return the cell header of a raster map as a map, or nil if it does not exist."
@@ -458,7 +458,7 @@ int jank_vector_write_points(std::string const &name,
 
 ;; ---------- jank API: vector maps ----------
 
-(defn vector-exists? [name] (cpp/jank_vector_exists name))
+(defn vector-exists? [name] (not (zero? (cpp/jank_vector_exists name))))
 
 (defn write-points!
   "Write a new point vector map from x and y coordinate vectors and a category.
